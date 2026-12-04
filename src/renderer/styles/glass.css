@@ -1,0 +1,236 @@
+:root {
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', 'Malgun Gothic', sans-serif;
+  --ease-spring: linear(
+    0,
+    0.58 8%,
+    0.89 16%,
+    1.036 26%,
+    1.026 40%,
+    1.004 58%,
+    1
+  );
+  --ease-press: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: var(--font-sans);
+  /* On Windows `-webkit-font-smoothing: antialiased` forces grayscale AA and
+     makes Korean glyphs look chipped. Keep Chromium's native ClearType path. */
+  text-rendering: optimizeLegibility;
+  font-kerning: normal;
+  font-synthesis: none;
+  user-select: none;
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+  color: inherit;
+}
+
+/* Light: Pure Crystal — lets bright/pastel wallpapers shine clearly */
+[data-theme='light-crystal'] {
+  color: rgba(18, 22, 30, 0.9);
+  --shell-rgb: 255, 255, 255;
+  --shell-bg: rgba(var(--shell-rgb), calc(var(--glass-alpha, 0.44) * 0.28));
+  --ink-1: rgba(18, 22, 30, 0.9);
+  --ink-2: rgba(24, 28, 38, 0.64);
+  --ink-3: rgba(24, 28, 38, 0.42);
+  --capsule-bg: rgba(255, 255, 255, 0.56);
+  --capsule-hover: rgba(255, 255, 255, 0.72);
+  --capsule-shadow:
+    0 2px 10px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, calc(0.45 + 0.45 * var(--rim-intensity, 0.45)));
+  --tile-bg: rgba(255, 255, 255, 0.36);
+  --tile-hover: rgba(255, 255, 255, 0.54);
+  --row-hover: rgba(255, 255, 255, 0.3);
+  --divider-bg: linear-gradient(90deg, transparent, rgba(18, 22, 30, 0.1), transparent);
+  --pane-divider: rgba(18, 22, 30, calc(0.06 + 0.1 * var(--rim-intensity, 0.45)));
+  --stage-border: rgba(18, 22, 30, calc(0.06 + 0.14 * var(--rim-intensity, 0.45)));
+  --stage-empty-bg: rgba(255, 255, 255, calc(var(--glass-alpha, 0.44) * 0.72));
+  --modal-bg: rgba(250, 251, 254, 0.84);
+  --modal-border: rgba(255, 255, 255, 0.72);
+  --modal-shadow: 0 16px 44px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --chip-bg: rgba(18, 22, 30, 0.06);
+  --chip-active: rgba(255, 255, 255, 0.84);
+  --backdrop-dim: rgba(240, 243, 250, 0.12);
+  --accent: rgba(18, 22, 30, 0.86);
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(18, 22, 30, 0.08);
+  --slider-track: rgba(18, 22, 30, 0.13);
+  --slider-thumb: #181c24;
+  --slider-thumb-border: rgba(255, 255, 255, 0.85);
+}
+
+/* Light: Frost — soft milky frosted glass */
+[data-theme='light-frost'] {
+  color: rgba(18, 22, 30, 0.9);
+  --shell-rgb: 246, 248, 253;
+  --shell-bg: rgba(var(--shell-rgb), calc(var(--glass-alpha, 0.44) * 0.9));
+  --ink-1: rgba(18, 22, 30, 0.9);
+  --ink-2: rgba(24, 28, 38, 0.64);
+  --ink-3: rgba(24, 28, 38, 0.42);
+  --capsule-bg: rgba(255, 255, 255, 0.68);
+  --capsule-hover: rgba(255, 255, 255, 0.82);
+  --capsule-shadow:
+    0 2px 10px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, calc(0.5 + 0.45 * var(--rim-intensity, 0.45)));
+  --tile-bg: rgba(255, 255, 255, 0.46);
+  --tile-hover: rgba(255, 255, 255, 0.64);
+  --row-hover: rgba(255, 255, 255, 0.38);
+  --divider-bg: linear-gradient(90deg, transparent, rgba(18, 22, 30, 0.11), transparent);
+  --pane-divider: rgba(18, 22, 30, calc(0.06 + 0.1 * var(--rim-intensity, 0.45)));
+  --stage-border: rgba(18, 22, 30, calc(0.06 + 0.14 * var(--rim-intensity, 0.45)));
+  --stage-empty-bg: rgba(255, 255, 255, calc(var(--glass-alpha, 0.44) * 0.78));
+  --modal-bg: rgba(248, 250, 254, 0.88);
+  --modal-border: rgba(255, 255, 255, 0.8);
+  --modal-shadow: 0 16px 44px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.94);
+  --chip-bg: rgba(18, 22, 30, 0.06);
+  --chip-active: rgba(255, 255, 255, 0.9);
+  --backdrop-dim: rgba(240, 243, 250, 0.16);
+  --accent: rgba(18, 22, 30, 0.86);
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(18, 22, 30, 0.08);
+  --slider-track: rgba(18, 22, 30, 0.13);
+  --slider-thumb: #181c24;
+  --slider-thumb-border: rgba(255, 255, 255, 0.85);
+}
+
+/* Dark: Uniform Smoky Neutral Stained Glass (no 8-bit gradient banding) */
+[data-theme='dark-stained'] {
+  color: rgba(244, 246, 250, 0.92);
+  --shell-rgb: 24, 26, 31;
+  --shell-bg: rgba(var(--shell-rgb), var(--glass-alpha, 0.52));
+  --ink-1: rgba(244, 246, 250, 0.92);
+  --ink-2: rgba(226, 230, 238, 0.66);
+  --ink-3: rgba(208, 214, 224, 0.44);
+  --capsule-bg: rgba(255, 255, 255, 0.11);
+  --capsule-hover: rgba(255, 255, 255, 0.16);
+  --capsule-shadow:
+    0 4px 14px rgba(0, 0, 0, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, calc(0.05 + 0.24 * var(--rim-intensity, 0.45)));
+  --tile-bg: rgba(255, 255, 255, 0.07);
+  --tile-hover: rgba(255, 255, 255, 0.125);
+  --row-hover: rgba(255, 255, 255, 0.07);
+  --divider-bg: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.11), transparent);
+  --pane-divider: rgba(255, 255, 255, calc(0.04 + 0.14 * var(--rim-intensity, 0.45)));
+  --stage-border: rgba(255, 255, 255, calc(0.05 + 0.18 * var(--rim-intensity, 0.45)));
+  --stage-empty-bg: rgba(10, 12, 16, calc(var(--glass-alpha, 0.44) * 0.65));
+  --modal-bg: rgba(28, 30, 36, 0.86);
+  --modal-border: rgba(255, 255, 255, 0.11);
+  --modal-shadow: 0 20px 52px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  --chip-bg: rgba(255, 255, 255, 0.07);
+  --chip-active: rgba(255, 255, 255, 0.18);
+  --backdrop-dim: rgba(6, 8, 12, 0.18);
+  --accent: rgba(244, 246, 250, 0.88);
+  --accent-fg: #14161b;
+  --accent-soft: rgba(255, 255, 255, 0.12);
+  --slider-track: rgba(255, 255, 255, 0.15);
+  --slider-thumb: #f4f6fa;
+  --slider-thumb-border: rgba(18, 22, 30, 0.35);
+}
+
+[data-pure='true'][data-theme='light-crystal'],
+[data-pure='true'][data-theme='light-frost'],
+[data-pure='true'][data-theme='dark-stained'] {
+  --shell-bg: rgba(var(--shell-rgb), var(--glass-alpha, 0.25));
+}
+
+[data-solid='true'][data-theme='light-crystal'],
+[data-solid='true'][data-theme='light-frost'] {
+  --shell-bg: #eef1f6;
+}
+
+[data-solid='true'][data-theme='dark-stained'] {
+  --shell-bg: #181a20;
+}
+
+.thin-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: rgba(128, 138, 156, 0.25);
+  border-radius: 999px;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 138, 156, 0.42);
+}
+
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 18px;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range']:focus:not(:focus-visible) {
+  outline: none;
+}
+
+input[type='range']::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--slider-track, rgba(128, 138, 156, 0.2));
+}
+
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  margin-top: -5px;
+  border-radius: 999px;
+  background: var(--slider-thumb, #f4f6fa);
+  border: 1.5px solid var(--slider-thumb-border, rgba(255, 255, 255, 0.6));
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+  transition: transform 180ms var(--ease-spring);
+}
+
+input[type='range']:hover::-webkit-slider-thumb {
+  transform: scale(1.12);
+}
+
+input[type='range']:active::-webkit-slider-thumb {
+  transform: scale(0.94);
+}
+
+:where(button, input, [role='button'], [role='separator']):focus-visible {
+  outline: 2px solid var(--ink-2);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

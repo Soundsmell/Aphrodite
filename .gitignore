@@ -1,0 +1,19 @@
+node_modules/
+.vmp-venv/
+out/
+dist/
+.aphrodite-dev-profile/
+*.log
+electron.vite.config.ts.*.mjs
+*.tsbuildinfo
+.env
+.env.*
+
+# Antigravity / AI agent workspace files and temporary verification captures
+.agent/
+.agents/
+.gemini/
+.antigravity/
+GEMINI.md
+AGENTS.md
+verification/

@@ -1,0 +1,67 @@
+appId: com.aphrodite.browser
+productName: Aphrodite
+electronDist: node_modules/electron/dist
+electronVersion: 45.2.1
+npmRebuild: false
+asar: true
+asarUnpack:
+  - "**/*.node"
+  - "**/node_modules/koffi/**"
+  - "**/node_modules/electron-chrome-extensions/**"
+  - "**/node_modules/electron-chrome-web-store/**"
+  - "out/preload/**"
+files:
+  - "out/**"
+  - "package.json"
+extraResources:
+  - from: "resources/icon.ico"
+    to: "icon.ico"
+afterSign: scripts/sign-vmp.mjs
+afterAllArtifactBuild: scripts/patch-msi-artifacts.mjs
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: msi
+      arch:
+        - x64
+  icon: resources/icon.ico
+  artifactName: "${productName}-Setup-${version}.${ext}"
+# Legacy MSI one-click mode has no UI/TextStyle tables, so Windows renders the
+# progress dialog with MS Sans Serif. Assisted mode gives WiX dialogs whose
+# TextStyle table and template-authored strings are patched after the MSI is built.
+# WiX ships a ko-kr localization in WixUIExtension; select it so the installer
+# dialogs and UIText values are Korean instead of WiX's default English.
+msi:
+  oneClick: false
+  additionalLightArgs:
+    - "-cultures:ko-kr"
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Aphrodite
+  installerLanguages:
+    - ko_KR
+  installerIcon: resources/icon.ico
+  uninstallerIcon: resources/icon.ico
+  installerHeaderIcon: resources/icon.ico
+  installerSidebar: resources/installer-sidebar.bmp
+  uninstallerSidebar: resources/installer-sidebar.bmp
+  installerHeader: resources/installer-header.bmp
+  include: resources/installer.nsh
+  deleteAppDataOnUninstall: false
+protocols:
+  - name: "HTTP URL"
+    schemes:
+      - http
+      - https
+fileAssociations:
+  - ext:
+      - htm
+      - html
+    name: "HTML Document"
+    role: Viewer
