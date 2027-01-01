@@ -580,10 +580,15 @@ export async function runSmokeSuite(
   const shellWc = mainInst.windowManager.win.webContents;
   const dockWc = mainInst.viewCoordinator.dockView.webContents;
   const ovWc = mainInst.viewCoordinator.overlayView.webContents;
-  // Ensure the main window is shown & focused so CSS transitions and timers tick cleanly during smoke
+  // Ensure the main window is shown & unoccluded so WebContentsView resize, CSS transitions, and rAF tick cleanly during smoke
+  mainInst.windowManager.win.setAlwaysOnTop(true);
   if (!mainInst.windowManager.win.isVisible()) {
     mainInst.windowManager.win.show();
   }
+  mainInst.windowManager.win.moveTop();
+  shellWc.setBackgroundThrottling(false);
+  dockWc.setBackgroundThrottling(false);
+  ovWc.setBackgroundThrottling(false);
 
   // 0. Default startup with 0 tabs: acrylic + always-on expanded floating dock + dockNewTabPosition='top' + glassOpacity >= 0.78 + Zero-Tab Clock Canvas + portal roots + migration v6
   const initialSettings = ctx.stateStore.getSettings();
@@ -1525,7 +1530,7 @@ export async function runSmokeSuite(
   ctx.setOverlayMode(mainInst, 'floating-topbar');
   await waitForCondition(() => mainInst.overlayMode === 'floating-topbar', 1000);
   mainInst.viewCoordinator.setDockHoverOpen(true);
-  await waitForCondition(() => mainInst.viewCoordinator.dockView.getBounds().width === 336, 1000);
+  await waitForCondition(() => mainInst.viewCoordinator.dockView.getBounds().width === 360, 1000);
 
   mainInst.windowManager.win.emit('blur');
   await waitForPaint(320);
@@ -1795,7 +1800,7 @@ export async function runSmokeSuite(
   })();
 
   // Verify Organic Tab Hover Preview ([data-dock-preview]):
-  //   - Hovering tab slot expands dockView to width === 336 with zero screen Y shift of .dock-capsule
+  //   - Hovering tab slot expands dockView to width === 360 with zero screen Y shift of .dock-capsule
   //   - Renders [data-dock-preview] with title + domain + live JPEG thumbnail (or clean fallback)
   //   - Leaving .dock-capsule shrinks dockView back to 76px after exit animation
   let dockHoverPreviewDiag: Record<string, unknown> | null = null;
@@ -1845,7 +1850,7 @@ export async function runSmokeSuite(
 
     const expandedOk = await waitForCondition(async () => {
       const db = mainInst.viewCoordinator.dockView.getBounds();
-      if (db.width !== 336) return false;
+      if (db.width !== 360) return false;
       previewDom = (await dockWc.executeJavaScript(`(() => {
         const card = document.querySelector('[data-dock-preview]');
         const cr = document.querySelector('.dock-capsule')?.getBoundingClientRect();
@@ -1919,7 +1924,7 @@ export async function runSmokeSuite(
     const openedBeforeSettings = await waitForCondition(
       () =>
         mainInst.viewCoordinator.getDockHoverOpen() &&
-        mainInst.viewCoordinator.dockView.getBounds().width === 336,
+        mainInst.viewCoordinator.dockView.getBounds().width === 360,
       1000
     );
     ctx.setOverlayMode(mainInst, 'settings-modal');
@@ -1941,7 +1946,7 @@ export async function runSmokeSuite(
     const openedBeforeCommand = await waitForCondition(
       () =>
         mainInst.viewCoordinator.getDockHoverOpen() &&
-        mainInst.viewCoordinator.dockView.getBounds().width === 336,
+        mainInst.viewCoordinator.dockView.getBounds().width === 360,
       1000
     );
     ctx.setOverlayMode(mainInst, 'command-new');

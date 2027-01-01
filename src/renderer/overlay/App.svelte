@@ -151,7 +151,6 @@
     kind: 'essential' | 'tab';
     id: string;
     index: number;
-    centerY: number;
   }
 
   let snapshot = $state<BrowserSnapshot | null>(null);
@@ -226,6 +225,22 @@
   const dockTabsScrollable = $derived(
     dockTabs.length * DOCK_SLOT_STRIDE > dockTabScrollMaxH
   );
+
+  const previewTargetY = $derived.by((): number | null => {
+    const current = hoveredDockItem;
+    if (!current) return null;
+    const fallbackCapsuleH =
+      DOCK_CAPSULE_PAD_Y * 2 + (1 + dockEssentials.length + dockTabs.length) * DOCK_SLOT_STRIDE;
+    const capsuleHeight = dockCapsuleEl?.offsetHeight ?? fallbackCapsuleH;
+    const capsuleTop = Math.max(0, (viewportHeight - capsuleHeight) / 2);
+    const slotCenterInCapsule =
+      current.kind === 'essential'
+        ? dockEssentialStartY + current.index * DOCK_SLOT_STRIDE + DOCK_SLOT_HALF
+        : dockTabListStartY + current.index * DOCK_SLOT_STRIDE + DOCK_SLOT_HALF - dockTabScrollTop;
+    const rawY = capsuleTop + slotCenterInCapsule;
+    const margin = 104;
+    return Math.max(margin, Math.min(Math.max(margin, viewportHeight - margin), rawY));
+  });
 
   const activePillCenterY = $derived.by((): number | null => {
     const clampTabPillY = (y: number): number | null => {
@@ -497,22 +512,10 @@
   function hoverDockSlot(
     kind: 'essential' | 'tab',
     id: string,
-    index: number,
-    el: HTMLElement
+    index: number
   ): void {
-    const rect = el.getBoundingClientRect();
-    const rawY = rect.top + rect.height / 2;
-    const margin = 100;
-    const maxY = Math.max(margin, viewportHeight - margin);
-    const clampedY = Math.max(margin, Math.min(maxY, rawY));
-    const wasNull = hoveredDockItem === null;
-    hoveredDockItem = { kind, id, index, centerY: clampedY };
+    hoveredDockItem = { kind, id, index };
     setDockHover(true);
-    if (wasNull || isMotionReduced(dockCapsuleEl ?? undefined)) {
-      void previewY.set(clampedY, { instant: true });
-    } else {
-      previewY.target = clampedY;
-    }
   }
 
   function clearDockSlotHover(): void {
@@ -613,6 +616,30 @@
   $effect(() => {
     if (selectedCmdIdx >= flatSuggestions.length) {
       selectedCmdIdx = flatSuggestions.length > 0 ? flatSuggestions.length - 1 : -1;
+    }
+  });
+
+  let prevPreviewNull = true;
+  let prevPreviewViewportH = 0;
+
+  $effect(() => {
+    const targetY = previewTargetY;
+    const vh = viewportHeight;
+    if (!isDockSurface || targetY === null) {
+      prevPreviewNull = true;
+      prevPreviewViewportH = vh;
+      return;
+    }
+    const instant =
+      prevPreviewNull ||
+      vh !== prevPreviewViewportH ||
+      isMotionReduced(dockCapsuleEl ?? undefined);
+    prevPreviewNull = false;
+    prevPreviewViewportH = vh;
+    if (instant) {
+      void previewY.set(targetY, { instant: true });
+    } else {
+      previewY.target = targetY;
     }
   });
 
@@ -1037,8 +1064,8 @@
                   data-dock-item
                   title={item.title}
                   aria-label={item.title}
-                  onpointerenter={(e) =>
-                    hoverDockSlot('essential', item.id, i, e.currentTarget)}
+                  onpointerenter={() =>
+                    hoverDockSlot('essential', item.id, i)}
                   onclick={() => void window.aphrodite.openEssential(item)}
                   oncontextmenu={(e) => {
                     e.preventDefault();
@@ -1076,8 +1103,8 @@
                       (hoveredDockItem?.kind === 'tab' && hoveredDockItem.id === tab.id) ||
                       Boolean(snapshot?.settings.alwaysShowTabCloseButtons)
                     }
-                    onpointerenter={(e) =>
-                      hoverDockSlot('tab', tab.id, i, e.currentTarget)}
+                    onpointerenter={() =>
+                      hoverDockSlot('tab', tab.id, i)}
                   >
                     <button
                       type="button"
@@ -2242,7 +2269,7 @@
 
   .dock-preview-card {
     position: fixed;
-    left: 68px;
+    left: 78px;
     width: 232px;
     padding: 8px;
     border-radius: 18px;
@@ -2250,7 +2277,7 @@
     backdrop-filter: blur(28px) saturate(165%);
     -webkit-backdrop-filter: blur(28px) saturate(165%);
     border: 1px solid rgba(255, 255, 255, 0.09);
-    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.48);
+    box-shadow: 0 12px 26px rgba(0, 0, 0, 0.40);
     transform: translate3d(0, -50%, 0);
     transform-origin: left center;
     pointer-events: none;
@@ -2260,7 +2287,7 @@
 
   .dock-stage.side-right .dock-preview-card {
     left: auto;
-    right: 68px;
+    right: 78px;
     transform-origin: right center;
   }
 

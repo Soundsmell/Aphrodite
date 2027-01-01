@@ -1182,8 +1182,7 @@ export class TabManager {
       this.onBroadcast();
     };
 
-    wc.on('did-stop-loading', () => {
-      finishLoading();
+    const scheduleTabPreviewCapture = () => {
       if (tab.view !== view || wc.isDestroyed() || tab.state.id !== this.activeTabId) return;
       const existingTimer = this.tabPreviewTimers.get(tab.state.id);
       if (existingTimer) clearTimeout(existingTimer);
@@ -1192,12 +1191,20 @@ export class TabManager {
         if (tab.view === view && !wc.isDestroyed() && tab.state.id === this.activeTabId) {
           void this.captureTabPreview(tab.state.id, true);
         }
-      }, 400);
+      }, 350);
       this.tabPreviewTimers.set(tab.state.id, timer);
+    };
+
+    wc.on('did-stop-loading', () => {
+      finishLoading();
+      scheduleTabPreviewCapture();
     });
     // did-stop-loading can remain pending on pages with long-lived subresources.
     // The main-frame load event is a completed navigation for browser UI purposes.
-    wc.on('did-finish-load', finishLoading);
+    wc.on('did-finish-load', () => {
+      finishLoading();
+      scheduleTabPreviewCapture();
+    });
 
     wc.on('did-fail-load', (_event, errorCode, _errorDesc, _validatedUrl, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) return;
@@ -1281,6 +1288,7 @@ export class TabManager {
     wc.on('did-navigate-in-page', (_event, url, isMainFrame) => {
       if (!isMainFrame) return;
       void onUrlChange(url);
+      scheduleTabPreviewCapture();
     });
 
     wc.on('did-change-theme-color', (_event, color) => {
