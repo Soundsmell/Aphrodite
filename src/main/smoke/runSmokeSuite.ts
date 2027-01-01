@@ -1885,6 +1885,8 @@ export async function runSmokeSuite(
       expandedCapsuleCenterLocal >= 0 ? expandedBounds.y + expandedCapsuleCenterLocal : -999;
     const zeroYShiftOk =
       restCapsuleCenterLocal >= 0 && Math.abs(expandedScreenY - restScreenY) <= 1;
+    const dockVerticalBoundsInvariantOk =
+      restBounds.y === expandedBounds.y && restBounds.height === expandedBounds.height;
 
     // Leave .dock-capsule and wait for shrink back to 76px after exit animation
     await dockWc.executeJavaScript(`(() => {
@@ -1908,13 +1910,21 @@ export async function runSmokeSuite(
       restScreenY: Number(restScreenY.toFixed(2)),
       expandedScreenY: Number(expandedScreenY.toFixed(2)),
       zeroYShiftOk,
+      dockVerticalBoundsInvariantOk,
       previewApiOk,
       previewDataUrlPrefix: previewDataUrl ? previewDataUrl.slice(0, 32) : null,
       previewDom,
       expandedOk,
       shrunkOk
     };
-    return restedBefore && previewApiOk && expandedOk && zeroYShiftOk && shrunkOk;
+    return (
+      restedBefore &&
+      previewApiOk &&
+      expandedOk &&
+      zeroYShiftOk &&
+      dockVerticalBoundsInvariantOk &&
+      shrunkOk
+    );
   })();
 
   // Verify dockHoverOpen resets to false when opening a full overlay ('settings-modal' & 'command-new')

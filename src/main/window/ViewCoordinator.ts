@@ -370,9 +370,7 @@ export class ViewCoordinator {
     const even = (n: number) => Math.ceil(n / 2) * 2;
     const isExpandedStage = this.dockHoverOpen || this.hideDockTimer !== null;
     const width = isExpandedStage ? 360 : 76;
-    const height = isExpandedStage
-      ? even(Math.min(Math.max(96, winH - 64), Math.max(320, rawNaturalH)))
-      : even(Math.min(Math.max(96, winH - 96), rawNaturalH));
+    const height = even(Math.min(Math.max(96, winH - 64), Math.max(320, rawNaturalH)));
     const x = this.sidebarPosition === 'right' ? Math.max(0, winW - pad - width - 6) : pad + 6;
     const y = Math.round(Math.max(0, (winH - height) / 2));
     return { x, y, width, height };
