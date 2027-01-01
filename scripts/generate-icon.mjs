@@ -346,10 +346,9 @@ function buildInstallerNsh() {
 fs.mkdirSync(resourcesDir, { recursive: true });
 
 // A user-supplied icon is the canonical brand asset. Never replace it with the
-// procedural fallback below; only rasterize its largest original image into
-// the NSIS sidebar/header bitmaps.
+// procedural fallback below; tightly crop its largest original image and
+// re-render the multi-size ICO plus NSIS sidebar/header bitmaps.
 if (fs.existsSync(customIcoPath)) {
-  fs.copyFileSync(customIcoPath, icoOutPath);
   fs.writeFileSync(installerNshOutPath, buildInstallerNsh(), 'utf8');
   const result = spawnSync(
     'powershell',
@@ -364,7 +363,9 @@ if (fs.existsSync(customIcoPath)) {
       '-SidebarPath',
       sidebarBmpOutPath,
       '-HeaderPath',
-      headerBmpOutPath
+      headerBmpOutPath,
+      '-IconOutPath',
+      icoOutPath
     ],
     { stdio: 'inherit' }
   );
@@ -372,7 +373,7 @@ if (fs.existsSync(customIcoPath)) {
   if (result.status !== 0) {
     throw new Error(`[generate-icon] Installer asset renderer exited with code ${result.status}`);
   }
-  console.log(`[generate-icon] Preserved ${customIcoPath} and refreshed installer assets.`);
+  console.log(`[generate-icon] Rendered cropped/scaled icon and installer assets from ${customIcoPath}.`);
   process.exit(0);
 }
 
