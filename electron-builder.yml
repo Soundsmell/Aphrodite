@@ -5,12 +5,7 @@ electronDist: node_modules/electron/dist
 electronVersion: 45.2.1
 npmRebuild: false
 asar: true
-electronFuses:
-  runAsNode: false
-  enableNodeOptionsEnvironmentVariable: false
-  enableNodeCliInspectArguments: false
-  onlyLoadAppFromAsar: true
-  enableEmbeddedAsarIntegrityValidation: false
+# Note: electronFuses omitted — CastLabs EVS VMP rejects fuse-patched binaries with ValidityError: Binary signature denied
 asarUnpack:
   - "**/*.node"
   - "**/node_modules/koffi/**"
