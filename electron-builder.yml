@@ -17,8 +17,6 @@ files:
   - "package.json"
   - "!**/*.map"
   - "!**/*.d.ts"
-  - "!**/node_modules/koffi/{doc,lib,vendor,src/koffi/src}/**"
-  - "!**/*.{h,hh,inc,S,asm,def}"
 extraResources:
   - from: "resources/icon.ico"
     to: "icon.ico"
