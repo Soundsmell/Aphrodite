@@ -9,7 +9,6 @@ import type { DownloadManager } from './downloads/DownloadManager';
 import type { ExtensionManager } from './extensions/ExtensionManager';
 import type { WebDeviceBridge } from './hardware/WebDeviceBridge';
 import type { PasswordVault } from './security/PasswordVault';
-import type { GeminiService } from './security/GeminiService';
 import type { SiteDataManager } from './privacy/SiteDataManager';
 import type { SitePermissionManager } from './privacy/SitePermissionManager';
 import type { LocalStateStore } from './storage/LocalStateStore';
@@ -30,6 +29,7 @@ export interface BrowserInstance {
   viewCoordinator: ViewCoordinator;
   tabManager: TabManager;
   overlayMode: OverlayMode;
+  commandSeed: string | null;
   pendingAutofill: PendingAutofillTarget | null;
 }
 
@@ -40,7 +40,6 @@ export interface AppCoordinatorContext {
   webDeviceBridge: WebDeviceBridge;
   extensionManager: ExtensionManager;
   passwordVault: PasswordVault;
-  geminiService: GeminiService;
   siteDataManager: SiteDataManager;
   sitePermissionManager: SitePermissionManager;
   downloadManager: DownloadManager;

@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { clipboard, WebContentsView } from 'electron';
+import { app, clipboard, WebContentsView } from 'electron';
 import { SHORTCUT_ACTIONS, type OverlayMode } from '@shared/types/settings';
 import { matchesShortcut } from '@shared/utils/shortcuts';
 import type { EssentialItem, TabState } from '@shared/types/tab';
 import {
   getHostname,
-  INTERNAL_SETTINGS_URL,
   isAllowedBrowserTabUrl,
+  isExtensionPageUrl,
   isInternalSettingsUrl,
   isSafeNavigationUrl,
   resolveInputToUrl
@@ -23,7 +23,6 @@ import {
 } from '../storage/LocalStateStore';
 import type { TransparencyStore } from '../theme/TransparencyStore';
 import type { ViewCoordinator } from '../window/ViewCoordinator';
-import { getRendererEntry } from '../window/WindowManager';
 
 interface InternalTab {
   state: TabState;
@@ -31,10 +30,29 @@ interface InternalTab {
   isInternalSettings: boolean;
   lastActiveAt: number;
   hasDirtyForm: boolean;
+  scrollCollapsed: boolean;
   pendingZoomRestore: number | null;
   lastZoomOrigin: string;
   loadGeneration: number;
   urlGeneration: number;
+}
+
+function sanitizeFaviconUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 16_384) return '';
+  if (/^data:image\/(?!svg\+xml\b)[a-z0-9.+-]+;base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return trimmed;
+    }
+  } catch {
+    // Ignore invalid URL
+  }
+  return '';
 }
 
 export interface TabManagerOptions {
@@ -59,6 +77,10 @@ export class TabManager {
   private readonly tabIdByWcId = new Map<number, string>();
   private readonly internalSettingsWcIds = new Set<number>();
   private readonly closedTabStack: Array<{ url: string; title: string; favicon: string }> = [];
+  private readonly tabPreviews = new Map<string, string>();
+  private readonly tabPreviewCapturedAt = new Map<string, number>();
+  private readonly tabPreviewTimers = new Map<string, NodeJS.Timeout>();
+  private readonly tabPreviewInFlight = new Map<string, Promise<string | null>>();
   private activeTabId: string | null = null;
   private shortcutCaptureEnabled = false;
   private blockerService: BlockerService | null = null;
@@ -143,6 +165,15 @@ export class TabManager {
     if (tab) tab.hasDirtyForm = dirty;
   }
 
+  setScrollCollapsedForWcId(wcId: number, collapsed: boolean): void {
+    const tab = this.getLiveTabByWcId(wcId);
+    if (!tab) return;
+    tab.scrollCollapsed = collapsed;
+    if (tab.state.id === this.activeTabId) {
+      this.viewCoordinator.setScrollCollapsed(collapsed, this.stateStore.getSettings());
+    }
+  }
+
   getTabWebContents(tabId: string): Electron.WebContents | null {
     const view = this.tabs.get(tabId)?.view;
     return view && !view.webContents.isDestroyed() ? view.webContents : null;
@@ -182,9 +213,68 @@ export class TabManager {
     this.tabs.clear();
     this.tabOrder.length = 0;
     this.tabIdByWcId.clear();
+    this.tabPreviews.clear();
+    this.tabPreviewCapturedAt.clear();
+    this.tabPreviewInFlight.clear();
+    for (const timer of this.tabPreviewTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.tabPreviewTimers.clear();
     this.activeTabId = null;
     for (const target of entries) {
       this.destroyTabResources(target);
+    }
+  }
+
+  async captureTabPreview(tabId: string, force = false): Promise<string | null> {
+    const cached = this.tabPreviews.get(tabId) ?? null;
+    const capturedAt = this.tabPreviewCapturedAt.get(tabId) ?? 0;
+    if (!force && cached && Date.now() - capturedAt < 2500) {
+      return cached;
+    }
+
+    const existing = this.tabPreviewInFlight.get(tabId);
+    if (existing) {
+      return existing;
+    }
+
+    const tab = this.tabs.get(tabId);
+    const view = tab?.view;
+    if (!tab || !view || view.webContents.isDestroyed() || tabId !== this.activeTabId) {
+      return cached;
+    }
+
+    const generation = tab.urlGeneration;
+    const task = (async () => {
+      try {
+        const img = await view.webContents.capturePage();
+        if (!img.isEmpty()) {
+          const resized = img.resize({ width: 320 });
+          const dataUrl = `data:image/jpeg;base64,${resized.toJPEG(78).toString('base64')}`;
+          if (
+            this.tabs.get(tabId) === tab &&
+            tab.view === view &&
+            tab.urlGeneration === generation &&
+            !view.webContents.isDestroyed()
+          ) {
+            this.tabPreviews.set(tabId, dataUrl);
+            this.tabPreviewCapturedAt.set(tabId, Date.now());
+            return dataUrl;
+          }
+        }
+      } catch {
+        // Fall back to cached preview on capture failure
+      }
+      return this.tabPreviews.get(tabId) ?? null;
+    })();
+
+    this.tabPreviewInFlight.set(tabId, task);
+    try {
+      return await task;
+    } finally {
+      if (this.tabPreviewInFlight.get(tabId) === task) {
+        this.tabPreviewInFlight.delete(tabId);
+      }
     }
   }
 
@@ -196,8 +286,8 @@ export class TabManager {
     if (input.type !== 'keyDown') return;
     if (
       this.shortcutCaptureEnabled &&
-      targetWc &&
-      this.isInternalSettingsWebContents(targetWc.id)
+      (this.getOverlayMode() === 'settings-modal' ||
+        (targetWc && this.isInternalSettingsWebContents(targetWc.id)))
     ) {
       return;
     }
@@ -207,7 +297,7 @@ export class TabManager {
     const action = SHORTCUT_ACTIONS.find(
       (candidate) =>
         candidate !== 'googleAi' &&
-        candidate !== 'gemini' &&
+        candidate !== 'toggleSidebar' &&
         matchesShortcut(input, bindings[candidate])
     );
 
@@ -218,8 +308,7 @@ export class TabManager {
       if (action === 'newTab') this.onOpenOverlay('command-new');
       else if (action === 'addressBar') {
         this.onOpenOverlay(this.activeTabId ? 'command-edit' : 'command-new');
-      } else if (action === 'toggleSidebar') this.onCycleSidebar();
-      else if (action === 'reopenClosedTab') void this.reopenClosedTab();
+      } else if (action === 'reopenClosedTab') void this.reopenClosedTab();
       else if (action === 'closeTab' && this.activeTabId) void this.closeTab(this.activeTabId);
       else if (action === 'nextTab') this.cycleTabs(1);
       else if (action === 'previousTab') this.cycleTabs(-1);
@@ -265,8 +354,14 @@ export class TabManager {
       event.preventDefault();
       this.onToggleFullscreen();
     } else if (key === 'f12' && targetWc) {
-      event.preventDefault();
-      targetWc.toggleDevTools();
+      const isChromeView =
+        !this.tabIdByWcId.has(targetWc.id) || this.isInternalSettingsWebContents(targetWc.id);
+      if (!app.isPackaged || !isChromeView) {
+        event.preventDefault();
+        if (!targetWc.isDestroyed()) {
+          targetWc.toggleDevTools();
+        }
+      }
     } else if (key === 'escape' && this.getOverlayMode() !== 'none') {
       event.preventDefault();
       this.onCloseOverlay();
@@ -290,100 +385,8 @@ export class TabManager {
   }
 
   async openSettingsTab(): Promise<string> {
-    const existing = this.tabOrder.find((id) => this.tabs.get(id)?.isInternalSettings);
-    if (existing) {
-      this.switchTab(existing);
-      return existing;
-    }
-
-    const id = randomUUID();
-    const view = new WebContentsView({
-      webPreferences: {
-        preload: join(__dirname, '../preload/shell.cjs'),
-        contextIsolation: true,
-        sandbox: true,
-        nodeIntegration: false
-      }
-    });
-
-    const wcId = view.webContents.id;
-    this.tabIdByWcId.set(wcId, id);
-    this.internalSettingsWcIds.add(wcId);
-    view.setBackgroundColor('#00000000');
-
-    const state: TabState = {
-      id,
-      url: INTERNAL_SETTINGS_URL,
-      title: '설정',
-      favicon: '',
-      isLoading: false,
-      loadingProgress: 0,
-      canGoBack: false,
-      canGoForward: false,
-      isAudioPlaying: false,
-      isMuted: false,
-      isEssential: false,
-      isTransparentSite: true,
-      isAdblockWhitelisted: false,
-      isSleeping: false,
-      isBookmarked: false,
-      zoomFactor: 1,
-      themeColor: null
-    };
-
-    const internal: InternalTab = {
-      state,
-      view,
-      isInternalSettings: true,
-      lastActiveAt: Date.now(),
-      hasDirtyForm: false,
-      pendingZoomRestore: null,
-      lastZoomOrigin: '',
-      loadGeneration: 0,
-      urlGeneration: 0
-    };
-    this.tabs.set(id, internal);
-    this.tabOrder.push(id);
-
-    const wc = view.webContents;
-    wc.setWindowOpenHandler(({ url }) => {
-      if (isAllowedBrowserTabUrl(url)) {
-        void this.createTab(url, true);
-      }
-      return { action: 'deny' };
-    });
-    wc.on('will-navigate', (event, url) => {
-      const target = getRendererEntry('settings');
-      const allowedPrefix =
-        target.type === 'url' ? target.value : `file:///${target.value.replace(/\\/g, '/')}`;
-      if (!url.toLowerCase().startsWith(allowedPrefix.toLowerCase())) {
-        event.preventDefault();
-        if (isAllowedBrowserTabUrl(url)) {
-          void this.createTab(url, true);
-        }
-      }
-    });
-    wc.once('destroyed', () => {
-      this.internalSettingsWcIds.delete(wcId);
-    });
-    wc.on('before-input-event', (event, input) => {
-      this.handleAcceleratorInput(event, input, wc);
-    });
-
-    this.switchTab(id);
-
-    try {
-      const entry = getRendererEntry('settings');
-      if (entry.type === 'url') {
-        await wc.loadURL(entry.value);
-      } else {
-        await wc.loadFile(entry.value);
-      }
-    } catch (err) {
-      console.warn('[TabManager] Failed to load settings tab:', err);
-    }
-
-    return id;
+    this.onOpenOverlay('settings-modal');
+    return this.activeTabId ?? '';
   }
 
   private createWebViewForTab(tab: InternalTab): WebContentsView {
@@ -410,10 +413,22 @@ export class TabManager {
     return view;
   }
 
+  private getDefaultZoomFactor(): number {
+    return this.stateStore.getSettings().defaultZoomFactor;
+  }
+
+  private resolveTargetZoomForUrl(url: string): number {
+    const stored =
+      !this.isIncognito && this.stateStore.getSettings().rememberSiteZoom
+        ? this.stateStore.getSiteZoom(url)
+        : null;
+    return stored ?? this.getDefaultZoomFactor();
+  }
+
   private buildWebTabState(
     id: string,
     resolved: string,
-    storedZoom: number | null,
+    targetZoom: number,
     restored?: StoredSessionTab
   ): TabState {
     const host = getHostname(resolved);
@@ -421,9 +436,7 @@ export class TabManager {
       id,
       url: resolved,
       title: restored?.title || host || resolved,
-      favicon:
-        restored?.favicon ||
-        (host ? `https://www.google.com/s2/favicons?domain=${host}&sz=64` : ''),
+      favicon: restored?.favicon || '',
       isLoading: !restored,
       loadingProgress: restored ? 0 : 0.05,
       canGoBack: false,
@@ -435,7 +448,7 @@ export class TabManager {
       isAdblockWhitelisted: this.blockerService?.isUrlWhitelisted(resolved) ?? false,
       isSleeping: Boolean(restored),
       isBookmarked: !this.isIncognito && this.stateStore.isBookmarked(resolved),
-      zoomFactor: storedZoom ?? 1,
+      zoomFactor: targetZoom,
       themeColor: null
     };
   }
@@ -460,11 +473,8 @@ export class TabManager {
     }
 
     const id = randomUUID();
-    const storedZoom =
-      !this.isIncognito && this.stateStore.getSettings().rememberSiteZoom
-        ? this.stateStore.getSiteZoom(resolved)
-        : null;
-    const state = this.buildWebTabState(id, resolved, storedZoom);
+    const targetZoom = this.resolveTargetZoomForUrl(resolved);
+    const state = this.buildWebTabState(id, resolved, targetZoom);
 
     const internal: InternalTab = {
       state,
@@ -472,7 +482,8 @@ export class TabManager {
       isInternalSettings: false,
       lastActiveAt: Date.now(),
       hasDirtyForm: false,
-      pendingZoomRestore: storedZoom,
+      scrollCollapsed: false,
+      pendingZoomRestore: Math.abs(targetZoom - 1) > 0.01 ? targetZoom : null,
       lastZoomOrigin: siteZoomKey(resolved),
       loadGeneration: 0,
       urlGeneration: 0
@@ -498,6 +509,7 @@ export class TabManager {
 
     const now = Date.now();
     for (const entry of snapshot.tabs) {
+      if (isInternalSettingsUrl(entry.url)) continue;
       const id = randomUUID();
       const internal: InternalTab = {
         state: this.buildWebTabState(id, entry.url, entry.zoomFactor, entry),
@@ -505,6 +517,7 @@ export class TabManager {
         isInternalSettings: false,
         lastActiveAt: now,
         hasDirtyForm: false,
+        scrollCollapsed: false,
         pendingZoomRestore: null,
         lastZoomOrigin: siteZoomKey(entry.url),
         loadGeneration: 0,
@@ -514,6 +527,7 @@ export class TabManager {
       this.tabOrder.push(id);
     }
 
+    if (this.tabOrder.length === 0) return;
     const activeIndex = Math.max(0, Math.min(this.tabOrder.length - 1, snapshot.activeIndex));
     this.switchTab(this.tabOrder[activeIndex]);
   }
@@ -548,6 +562,7 @@ export class TabManager {
       this.stateStore.getSettings(),
       this.getOverlayMode()
     );
+    this.viewCoordinator.setScrollCollapsed(target.scrollCollapsed, this.stateStore.getSettings());
 
     if (wokeSleepingTab) {
       void this.loadTabUrl(target, target.state.url);
@@ -605,6 +620,14 @@ export class TabManager {
 
     this.tabOrder.splice(idx, 1);
     this.tabs.delete(tabId);
+    this.tabPreviews.delete(tabId);
+    this.tabPreviewCapturedAt.delete(tabId);
+    this.tabPreviewInFlight.delete(tabId);
+    const previewTimer = this.tabPreviewTimers.get(tabId);
+    if (previewTimer) {
+      clearTimeout(previewTimer);
+      this.tabPreviewTimers.delete(tabId);
+    }
 
     if (
       !target.isInternalSettings &&
@@ -629,11 +652,15 @@ export class TabManager {
         switched = true;
       } else {
         this.activeTabId = null;
+        this.viewCoordinator.resetScrollPhase(this.stateStore.getSettings());
         this.viewCoordinator.setActiveTabView(
           null,
           this.stateStore.getSettings(),
           this.getOverlayMode()
         );
+        if (this.tabOrder.length === 0 && this.getOverlayMode() === 'none') {
+          this.viewCoordinator.focusOverlay();
+        }
       }
     }
 
@@ -694,6 +721,7 @@ export class TabManager {
   }
 
   moveTab(tabId: string, toIndex: number): void {
+    if (!Number.isFinite(toIndex)) return;
     const from = this.tabOrder.indexOf(tabId);
     if (from === -1) return;
     const clamped = Math.max(0, Math.min(this.tabOrder.length - 1, Math.round(toIndex)));
@@ -733,7 +761,7 @@ export class TabManager {
 
   toggleMuteTab(tabId: string): void {
     const tab = this.tabs.get(tabId);
-    if (!tab || !tab.view) return;
+    if (!tab || !tab.view || tab.view.webContents.isDestroyed()) return;
     const nextMuted = !tab.state.isMuted;
     tab.view.webContents.setAudioMuted(nextMuted);
     tab.state.isMuted = nextMuted;
@@ -776,9 +804,7 @@ export class TabManager {
         id: `ess-${randomUUID().slice(0, 8)}`,
         url: tab.state.url,
         title: tab.state.title || host || tab.state.url,
-        favicon:
-          tab.state.favicon ||
-          (host ? `https://www.google.com/s2/favicons?domain=${host}&sz=64` : '')
+        favicon: tab.state.favicon || ''
       });
     }
 
@@ -811,209 +837,6 @@ export class TabManager {
     for (const tab of this.tabs.values()) {
       tab.state.isBookmarked =
         !this.isIncognito && !tab.isInternalSettings && this.stateStore.isBookmarked(tab.state.url);
-    }
-  }
-
-  private waitForGeminiPageReady(wc: Electron.WebContents, timeoutMs = 20_000): Promise<void> {
-    if (wc.isDestroyed()) {
-      return Promise.reject(new Error('Gemini 탭이 닫혔습니다.'));
-    }
-    const currentUrl = wc.getURL();
-    const currentHost = getHostname(currentUrl);
-    if (currentHost === 'accounts.google.com') {
-      return Promise.reject(new Error('Gemini 웹에 먼저 로그인해 주세요. (설정 > 검색 > 로그인 확인)'));
-    }
-    if (!wc.isLoading() && currentHost === 'gemini.google.com') {
-      return Promise.resolve();
-    }
-
-    return new Promise((resolve, reject) => {
-      let timer: NodeJS.Timeout | null = null;
-      const cleanup = () => {
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
-        }
-        wc.off('did-finish-load', onLoad);
-        wc.off('did-navigate', onNavigate);
-        wc.off('did-fail-load', onFail);
-        wc.off('destroyed', onDestroyed);
-      };
-      const checkLoginRedirect = (navUrl: string) => {
-        if (getHostname(navUrl) === 'accounts.google.com') {
-          cleanup();
-          reject(new Error('Gemini 웹에 먼저 로그인해 주세요. (설정 > 검색 > 로그인 확인)'));
-          return true;
-        }
-        return false;
-      };
-      const onNavigate = (_event: Electron.Event, url: string) => {
-        checkLoginRedirect(url);
-      };
-      const onLoad = () => {
-        if (wc.isDestroyed()) return;
-        const url = wc.getURL();
-        if (checkLoginRedirect(url)) return;
-        if (getHostname(url) === 'gemini.google.com') {
-          cleanup();
-          resolve();
-        }
-      };
-      const onFail = (_event: Electron.Event, errorCode: number, _desc: string, _url: string, isMainFrame: boolean) => {
-        if (!isMainFrame || errorCode === -3) return;
-        cleanup();
-        reject(new Error('Gemini 페이지를 불러오지 못했습니다.'));
-      };
-      const onDestroyed = () => {
-        cleanup();
-        reject(new Error('Gemini 탭이 닫혔습니다.'));
-      };
-      timer = setTimeout(() => {
-        cleanup();
-        if (!wc.isDestroyed() && getHostname(wc.getURL()) === 'gemini.google.com') {
-          resolve();
-        } else {
-          reject(new Error('Gemini 웹 페이지 응답 시간이 초과되었습니다.'));
-        }
-      }, timeoutMs);
-      wc.on('did-navigate', onNavigate);
-      wc.on('did-finish-load', onLoad);
-      wc.on('did-fail-load', onFail);
-      wc.once('destroyed', onDestroyed);
-    });
-  }
-
-  async askGeminiWeb(rawPrompt: string): Promise<string> {
-    const prompt = rawPrompt.trim().slice(0, 32_000);
-    if (!prompt) throw new Error('질문을 입력해 주세요.');
-
-    let reusableTab = this.tabOrder
-      .map((id) => this.tabs.get(id))
-      .find(
-        (t): t is InternalTab =>
-          Boolean(
-            t &&
-              !t.isInternalSettings &&
-              !t.state.isSleeping &&
-              t.view &&
-              !t.view.webContents.isDestroyed() &&
-              getHostname(t.state.url) === 'gemini.google.com'
-          )
-      );
-
-    let tabId = reusableTab?.state.id;
-    if (!tabId) {
-      tabId = await this.createTab('https://gemini.google.com/app', false, {
-        autoActivateIfEmpty: false
-      });
-      reusableTab = this.tabs.get(tabId);
-    }
-
-    const view = reusableTab?.view;
-    const wc = view?.webContents;
-    if (!view || !wc || wc.isDestroyed()) {
-      throw new Error('Gemini 탭을 열지 못했습니다.');
-    }
-
-    // Ensure background views have non-zero layout bounds so DOM visibility checks pass.
-    if (tabId !== this.activeTabId) {
-      const bounds = view.getBounds();
-      if (bounds.width < 320 || bounds.height < 240) {
-        view.setBounds({ x: 0, y: 0, width: 1024, height: 768 });
-      }
-    }
-
-    await this.waitForGeminiPageReady(wc);
-    if (wc.isDestroyed()) {
-      throw new Error('Gemini 탭이 닫혔습니다.');
-    }
-
-    const serializedPrompt = JSON.stringify(prompt);
-    try {
-      return await wc.executeJavaScript(`(async () => {
-        if (location.hostname === 'accounts.google.com') {
-          throw new Error('Gemini 웹에 먼저 로그인해 주세요. (설정 > 검색 > 로그인 확인)');
-        }
-        const prompt = ${serializedPrompt};
-        const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-        const visible = (element) => {
-          if (!element) return false;
-          if (element.getClientRects().length > 0) return true;
-          const style = getComputedStyle(element);
-          return style.display !== 'none' && style.visibility !== 'hidden';
-        };
-        const findEditor = () => Array.from(document.querySelectorAll(
-          'rich-textarea .ql-editor[contenteditable="true"], .ql-editor[contenteditable="true"][role="textbox"], div[contenteditable="true"][role="textbox"]'
-        )).find(visible);
-        const listResponses = () => Array.from(document.querySelectorAll(
-          '.model-response-text, message-content, [data-message-author-role="model"]'
-        )).filter(visible);
-
-        let editor = null;
-        for (let attempt = 0; attempt < 200 && !editor; attempt += 1) {
-          if (location.hostname === 'accounts.google.com') {
-            throw new Error('Gemini 웹에 먼저 로그인해 주세요. (설정 > 검색 > 로그인 확인)');
-          }
-          editor = findEditor();
-          if (!editor) await sleep(100);
-        }
-        if (!editor) {
-          throw new Error('Gemini 웹 로그인과 입력란을 확인한 후 다시 시도해 주세요.');
-        }
-
-        const initialResponses = listResponses();
-        const initialCount = initialResponses.length;
-        const previousLastText = initialCount > 0
-          ? (initialResponses[initialCount - 1].innerText || '').trim()
-          : '';
-
-        editor.focus();
-        document.execCommand('insertText', false, prompt);
-        editor.dispatchEvent(new Event('input', { bubbles: true }));
-        editor.dispatchEvent(new Event('change', { bubbles: true }));
-
-        let sendButton = null;
-        for (let attempt = 0; attempt < 50 && !sendButton; attempt += 1) {
-          sendButton = Array.from(document.querySelectorAll('button.send-button, button[aria-label]')).find((button) => {
-            const label = button.getAttribute('aria-label') || '';
-            return !button.disabled && visible(button) &&
-              (button.classList.contains('send-button') || /send|전송|제출/i.test(label) || label.includes('보내기'));
-          });
-          if (!sendButton) await sleep(100);
-        }
-        if (!sendButton) throw new Error('Gemini 전송 버튼을 찾지 못했습니다.');
-        sendButton.click();
-
-        let latestAnswer = '';
-        let stableSince = 0;
-        const startedAt = Date.now();
-        while (Date.now() - startedAt < 60000) {
-          const responses = listResponses();
-          const lastEl = responses.length > 0 ? responses[responses.length - 1] : null;
-          const rawAnswer = lastEl ? (lastEl.innerText || '').trim() : '';
-          const hasNewResponse =
-            responses.length > initialCount ||
-            (rawAnswer.length > 0 && rawAnswer !== previousLastText);
-          const answer = hasNewResponse ? rawAnswer : '';
-
-          if (answer && answer === latestAnswer) {
-            if (stableSince && Date.now() - stableSince >= 1600) return answer;
-          } else {
-            latestAnswer = answer;
-            stableSince = answer ? Date.now() : 0;
-          }
-          await sleep(300);
-        }
-        if (latestAnswer) return latestAnswer;
-        throw new Error('Gemini 답변을 가져오지 못했습니다. Gemini 탭을 확인해 주세요.');
-      })()`);
-    } catch (error) {
-      if (wc.isDestroyed()) {
-        throw new Error('Gemini 탭이 닫혔습니다.');
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.includes('Gemini')) throw new Error(message);
-      throw new Error('Gemini 웹에서 답변을 가져오지 못했습니다. 로그인 상태를 확인해 주세요.');
     }
   }
 
@@ -1068,10 +891,11 @@ export class TabManager {
     const wc = active.view.webContents;
     if (wc.isDestroyed()) return;
 
-    const current = wc.getZoomFactor();
+    const baseline = this.getDefaultZoomFactor();
+    const current = active.pendingZoomRestore ?? wc.getZoomFactor();
     const next =
       action === 'reset'
-        ? 1
+        ? baseline
         : action === 'in'
           ? Math.min(2.5, Number((current + 0.1).toFixed(2)))
           : Math.max(0.5, Number((current - 0.1).toFixed(2)));
@@ -1080,9 +904,32 @@ export class TabManager {
     active.pendingZoomRestore = null;
     active.lastZoomOrigin = siteZoomKey(active.state.url);
     if (!this.isIncognito && this.stateStore.getSettings().rememberSiteZoom) {
-      this.stateStore.setSiteZoom(active.state.url, next);
+      if (action === 'reset') {
+        this.stateStore.clearSiteZoom(active.state.url);
+      } else {
+        this.stateStore.setSiteZoom(active.state.url, next);
+      }
     }
     this.onBroadcast();
+  }
+
+  syncDefaultZoom(previousDefault: number): void {
+    const nextDefault = this.getDefaultZoomFactor();
+    if (Math.abs(nextDefault - previousDefault) < 0.01) return;
+    for (const tab of this.tabs.values()) {
+      if (tab.isInternalSettings) continue;
+      const hasSiteOverride =
+        !this.isIncognito &&
+        this.stateStore.getSettings().rememberSiteZoom &&
+        this.stateStore.getSiteZoom(tab.state.url) !== null;
+      if (hasSiteOverride) continue;
+      if (Math.abs(tab.state.zoomFactor - previousDefault) > 0.01) continue;
+      tab.state.zoomFactor = nextDefault;
+      if (tab.view && !tab.view.webContents.isDestroyed()) {
+        tab.view.webContents.setZoomFactor(nextDefault);
+        tab.pendingZoomRestore = null;
+      }
+    }
   }
 
   toggleSiteAdblockForTab(tabId: string): void {
@@ -1090,7 +937,9 @@ export class TabManager {
     if (!target || target.isInternalSettings || !this.blockerService) return;
     this.blockerService.toggleHostnameWhitelist(target.state.url);
     this.syncAdblockWhitelistFlags();
-    target.view?.webContents.reload();
+    if (target.view && !target.view.webContents.isDestroyed()) {
+      target.view.webContents.reload();
+    }
     this.onBroadcast();
   }
 
@@ -1111,21 +960,29 @@ export class TabManager {
 
   goBack(): void {
     const active = this.getActiveTab();
-    if (active?.view?.webContents.navigationHistory.canGoBack()) {
+    if (
+      active?.view &&
+      !active.view.webContents.isDestroyed() &&
+      active.view.webContents.navigationHistory.canGoBack()
+    ) {
       active.view.webContents.navigationHistory.goBack();
     }
   }
 
   goForward(): void {
     const active = this.getActiveTab();
-    if (active?.view?.webContents.navigationHistory.canGoForward()) {
+    if (
+      active?.view &&
+      !active.view.webContents.isDestroyed() &&
+      active.view.webContents.navigationHistory.canGoForward()
+    ) {
       active.view.webContents.navigationHistory.goForward();
     }
   }
 
   reload(): void {
     const active = this.getActiveTab();
-    if (!active?.view) return;
+    if (!active?.view || active.view.webContents.isDestroyed()) return;
     if (active.state.isLoading) {
       active.view.webContents.stop();
     } else {
@@ -1237,8 +1094,18 @@ export class TabManager {
     const wcId = wc.id;
 
     wc.setWindowOpenHandler(({ url }) => {
-      if (isAllowedBrowserTabUrl(url)) {
+      if (isSafeNavigationUrl(url)) {
         void this.createTab(url, true);
+      } else if (!this.isIncognito && isExtensionPageUrl(url)) {
+        try {
+          const openerOrigin = new URL(wc.getURL()).origin;
+          const targetOrigin = new URL(url).origin;
+          if (openerOrigin === targetOrigin && openerOrigin.startsWith('chrome-extension://')) {
+            void this.createTab(url, true);
+          }
+        } catch {
+          // Ignore invalid URLs
+        }
       }
       return { action: 'deny' };
     });
@@ -1253,6 +1120,14 @@ export class TabManager {
       if (!isAllowedBrowserTabUrl(url)) {
         event.preventDefault();
       }
+    });
+
+    wc.on('render-process-gone', () => {
+      if (tab.view !== view) return;
+      tab.state.isLoading = false;
+      tab.state.loadingProgress = 0;
+      tab.state.isAudioPlaying = false;
+      this.onBroadcast();
     });
 
     wc.once('destroyed', () => {
@@ -1280,11 +1155,46 @@ export class TabManager {
       if (tab.view !== view || wc.isDestroyed()) return;
       tab.state.isLoading = false;
       tab.state.loadingProgress = 1;
+      if (!tab.state.favicon && tab.state.url) {
+        try {
+          const parsed = new URL(tab.state.url);
+          const host = parsed.hostname.toLowerCase();
+          if (
+            (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+            host !== 'localhost' &&
+            host !== '127.0.0.1' &&
+            host !== '[::1]' &&
+            host !== '::1'
+          ) {
+            tab.state.favicon = `${parsed.origin}/favicon.ico`;
+            if (!this.isIncognito) {
+              this.stateStore.updateHistoryMetadata({
+                url: tab.state.url,
+                favicon: tab.state.favicon
+              });
+            }
+          }
+        } catch {
+          // Ignore invalid URLs
+        }
+      }
       this.syncNavFlags(tab);
       this.onBroadcast();
     };
 
-    wc.on('did-stop-loading', finishLoading);
+    wc.on('did-stop-loading', () => {
+      finishLoading();
+      if (tab.view !== view || wc.isDestroyed() || tab.state.id !== this.activeTabId) return;
+      const existingTimer = this.tabPreviewTimers.get(tab.state.id);
+      if (existingTimer) clearTimeout(existingTimer);
+      const timer = setTimeout(() => {
+        this.tabPreviewTimers.delete(tab.state.id);
+        if (tab.view === view && !wc.isDestroyed() && tab.state.id === this.activeTabId) {
+          void this.captureTabPreview(tab.state.id, true);
+        }
+      }, 400);
+      this.tabPreviewTimers.set(tab.state.id, timer);
+    });
     // did-stop-loading can remain pending on pages with long-lived subresources.
     // The main-frame load event is a completed navigation for browser UI purposes.
     wc.on('did-finish-load', finishLoading);
@@ -1347,7 +1257,11 @@ export class TabManager {
       tab.state.themeColor = null;
       tab.state.loadingProgress = Math.max(0.42, tab.state.loadingProgress);
       tab.hasDirtyForm = false;
+      tab.scrollCollapsed = false;
       this.transparencyStore.clearStaleKey(wcId);
+      if (tab.state.id === this.activeTabId) {
+        this.viewCoordinator.resetScrollPhase(this.stateStore.getSettings());
+      }
 
       const nextOrigin = siteZoomKey(url);
       if (tab.pendingZoomRestore !== null) {
@@ -1355,11 +1269,7 @@ export class TabManager {
         tab.state.zoomFactor = tab.pendingZoomRestore;
         tab.lastZoomOrigin = nextOrigin;
       } else if (nextOrigin !== tab.lastZoomOrigin) {
-        const savedZoom =
-          !this.isIncognito && this.stateStore.getSettings().rememberSiteZoom
-            ? this.stateStore.getSiteZoom(url)
-            : null;
-        const targetZoom = savedZoom ?? 1;
+        const targetZoom = this.resolveTargetZoomForUrl(url);
         tab.lastZoomOrigin = nextOrigin;
         tab.pendingZoomRestore = targetZoom;
         wc.setZoomFactor(targetZoom);
@@ -1393,8 +1303,9 @@ export class TabManager {
     });
 
     wc.on('page-favicon-updated', (_event, favicons) => {
-      if (favicons.length > 0) {
-        tab.state.favicon = favicons[0];
+      const valid = favicons.map(sanitizeFaviconUrl).find(Boolean);
+      if (valid) {
+        tab.state.favicon = valid;
         if (!this.isIncognito) {
           this.stateStore.updateHistoryMetadata({
             url: tab.state.url,
@@ -1434,7 +1345,7 @@ export class TabManager {
   }
 
   private syncNavFlags(tab: InternalTab): void {
-    if (!tab.view) return;
+    if (!tab.view || tab.view.webContents.isDestroyed()) return;
     const history = tab.view.webContents.navigationHistory;
     tab.state.canGoBack = history.canGoBack();
     tab.state.canGoForward = history.canGoForward();

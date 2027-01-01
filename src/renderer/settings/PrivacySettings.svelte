@@ -8,6 +8,7 @@
     SitePermissionRule,
     SitePermissionSetting
   } from '@shared/types/settings';
+  import GlassSelect from '../components/GlassSelect.svelte';
 
   let { snapshot }: { snapshot: BrowserSnapshot } = $props();
 
@@ -19,6 +20,18 @@
     { id: 'midi', label: 'MIDI 장치', description: 'MIDI 하드웨어 연결' },
     { id: 'clipboard', label: '클립보드 읽기', description: '복사된 내용 읽기' }
   ];
+
+  const PERMISSION_DEFAULT_OPTIONS: Array<{ value: SitePermissionSetting; label: string }> = [
+    { value: 'ask', label: '묻기' },
+    { value: 'allow', label: '허용' },
+    { value: 'block', label: '차단' }
+  ];
+
+  const PERMISSION_EXCEPTION_OPTIONS: Array<{ value: 'allow' | 'block'; label: string }> = [
+    { value: 'allow', label: '허용' },
+    { value: 'block', label: '차단' }
+  ];
+
   const permissionLabels = Object.fromEntries(
     PERMISSIONS.map((permission) => [permission.id, permission.label])
   ) as Record<SitePermissionKind, string>;
@@ -126,15 +139,18 @@
 </script>
 
 <div class="sp-stack privacy-settings">
-  <section class="sp-card">
+  <div class="sp-section-title">사이트 권한 기본값</div>
+  <section class="sp-group">
     <div class="sp-row">
       <div class="sp-copy">
-        <div class="sp-title">사이트 권한 기본값</div>
+        <div class="sp-title">기본 권한 정책</div>
         <div class="sp-desc">예외가 없는 모든 사이트에 적용합니다. “묻기”를 선택하면 요청 시 허용 여부와 기억 옵션을 선택할 수 있습니다.</div>
       </div>
-      <ShieldCheck size={18} />
+      <span class="group-icon" aria-hidden="true">
+        <ShieldCheck size={15} strokeWidth={1.75} />
+      </span>
     </div>
-    <div class="sp-divider"></div>
+
     <div class="permission-grid">
       {#each PERMISSIONS as permission (permission.id)}
         <div class="permission-row">
@@ -142,60 +158,72 @@
             <div class="sp-title">{permission.label}</div>
             <div class="sp-desc">{permission.description}</div>
           </div>
-          <select
-            class="sp-select"
-            value={snapshot.settings.permissionDefaults[permission.id]}
-            aria-label={`${permission.label} 기본 권한`}
-            onchange={(event) => setDefault(permission.id, (event.currentTarget as HTMLSelectElement).value as SitePermissionSetting)}
-          >
-            <option value="ask">묻기</option>
-            <option value="allow">허용</option>
-            <option value="block">차단</option>
-          </select>
+          <div class="perm-select-wrap">
+            <GlassSelect
+              options={PERMISSION_DEFAULT_OPTIONS}
+              value={snapshot.settings.permissionDefaults[permission.id]}
+              ariaLabel={`${permission.label} 기본 권한`}
+              compact
+              onchange={(val) => setDefault(permission.id, val)}
+            />
+          </div>
         </div>
       {/each}
     </div>
-    <div class="sp-desc">HID·USB·시리얼 장치 권한은 “확장 · 장치”에서 별도로 관리합니다.</div>
+
+    <div class="group-footnote">
+      HID·USB·시리얼 장치 권한은 “확장 프로그램 · 장치”에서 별도로 관리합니다.
+    </div>
   </section>
 
-  <section class="sp-card">
+  <div class="sp-section-title">사이트별 예외</div>
+  <section class="sp-group">
     <div class="sp-row">
       <div class="sp-copy">
-        <div class="sp-title">사이트별 권한 예외 ({sortedExceptions.length})</div>
+        <div class="sp-title title-with-badge">
+          <span>사이트별 권한 예외</span>
+          <span class="sp-badge neutral tabular-nums">{sortedExceptions.length}</span>
+        </div>
         <div class="sp-desc">기본값보다 사이트별 허용·차단 규칙이 우선합니다.</div>
       </div>
       {#if sortedExceptions.length > 0}
         <button
+          type="button"
           class="sp-btn danger"
           onclick={() => {
             if (window.confirm('모든 사이트별 권한 예외를 삭제할까요?')) {
               void window.aphrodite.updateSettings({ sitePermissionExceptions: [] });
             }
           }}
-        >모두 초기화</button>
+        >
+          모두 초기화
+        </button>
       {/if}
     </div>
+
     {#if sortedExceptions.length === 0}
-      <div class="sp-empty">저장된 사이트별 권한 예외가 없습니다.</div>
+      <div class="group-empty">저장된 사이트별 권한 예외가 없습니다.</div>
     {:else}
-      <div class="sp-list">
+      <div class="flush-list">
         {#each sortedExceptions as rule (`${rule.origin}:${rule.permission}`)}
-          <div class="sp-list-row">
+          <div class="flush-row">
             <div class="sp-list-copy">
               <div class="sp-title">{rule.origin}</div>
-              <div class="sp-desc">{permissionLabels[rule.permission]} · {new Date(rule.updatedAt).toLocaleDateString('ko-KR')}</div>
+              <div class="sp-desc tabular-nums">
+                {permissionLabels[rule.permission]} · {new Date(rule.updatedAt).toLocaleDateString('ko-KR')}
+              </div>
             </div>
             <div class="sp-actions">
-              <select
-                class="sp-select"
+              <GlassSelect
+                options={PERMISSION_EXCEPTION_OPTIONS}
                 value={rule.setting}
-                aria-label={`${rule.origin} ${permissionLabels[rule.permission]} 권한`}
-                onchange={(event) => setException(rule, (event.currentTarget as HTMLSelectElement).value as 'allow' | 'block')}
-              >
-                <option value="allow">허용</option>
-                <option value="block">차단</option>
-              </select>
-              <button class="sp-btn" title="기본 권한 사용" onclick={() => removeException(rule)}>기본값</button>
+                ariaLabel={`${rule.origin} ${permissionLabels[rule.permission]} 권한`}
+                compact
+                onchange={(val) => setException(rule, val)}
+              />
+              <button type="button" class="sp-btn" title="기본 권한 사용" onclick={() => removeException(rule)}>
+                기본값
+              </button>
             </div>
           </div>
         {/each}
@@ -203,95 +231,230 @@
     {/if}
   </section>
 
-  <section class="sp-card">
+  <div class="sp-section-title">쿠키 및 저장 데이터</div>
+  <section class="sp-group">
     <div class="sp-row wrap">
       <div class="sp-copy">
         <div class="sp-title">쿠키 및 사이트 데이터</div>
-        <div class="sp-desc">일반 프로필의 쿠키 {totalCookies}개 · 사이트 {cookieSites.length}개. 쿠키 값은 표시하지 않습니다.</div>
+        <div class="sp-desc tabular-nums">
+          일반 프로필의 쿠키 {totalCookies}개 · 사이트 {cookieSites.length}개. 쿠키 값은 표시하지 않습니다.
+        </div>
       </div>
       <div class="sp-actions">
-        <button class="sp-icon-btn" title="목록 새로고침" aria-label="쿠키 목록 새로고침" disabled={loadingCookies} onclick={refreshCookies}>
-          <RefreshCw size={13} />
+        <button
+          type="button"
+          class="sp-icon-btn"
+          title="목록 새로고침"
+          aria-label="쿠키 목록 새로고침"
+          disabled={loadingCookies}
+          onclick={refreshCookies}
+        >
+          <RefreshCw size={13} strokeWidth={1.8} />
         </button>
-        <button class="sp-btn danger" disabled={busy || cookieSites.length === 0} onclick={clearAllCookies}>
-          <Trash2 size={13} /> 모든 쿠키 삭제
+        <button
+          type="button"
+          class="sp-btn danger"
+          disabled={busy || cookieSites.length === 0}
+          onclick={clearAllCookies}
+        >
+          <Trash2 size={13} strokeWidth={1.8} /> 모든 쿠키 삭제
         </button>
       </div>
     </div>
-    <input class="sp-input" bind:value={cookieQuery} type="search" placeholder="쿠키가 저장된 사이트 검색" aria-label="쿠키 사이트 검색" />
+
+    <div class="search-band">
+      <input
+        class="sp-input search-field"
+        bind:value={cookieQuery}
+        type="search"
+        placeholder="쿠키가 저장된 사이트 검색"
+        aria-label="쿠키 사이트 검색"
+      />
+    </div>
+
     {#if loadingCookies}
-      <div class="sp-empty">쿠키 목록을 불러오는 중...</div>
+      <div class="group-empty">쿠키 목록을 불러오는 중...</div>
     {:else if filteredCookieSites.length === 0}
-      <div class="sp-empty">{cookieQuery ? '검색 조건에 맞는 사이트가 없습니다.' : '저장된 쿠키가 없습니다.'}</div>
+      <div class="group-empty">
+        {cookieQuery ? '검색 조건에 맞는 사이트가 없습니다.' : '저장된 쿠키가 없습니다.'}
+      </div>
     {:else}
-      <div class="sp-list cookie-list thin-scroll">
+      <div class="flush-list cookie-list thin-scroll">
         {#each filteredCookieSites as site (site.domain)}
-          <div class="sp-list-row">
+          <div class="flush-row">
             <div class="sp-list-main">
-              <Cookie size={16} />
+              <span class="row-icon" aria-hidden="true">
+                <Cookie size={14} strokeWidth={1.75} />
+              </span>
               <div class="sp-list-copy">
                 <div class="sp-title">{site.domain}</div>
-                <div class="sp-desc">
+                <div class="sp-desc tabular-nums">
                   쿠키 {site.cookieCount}개 · 세션 {site.sessionCookieCount}개 · 유지 {site.persistentCookieCount}개
                 </div>
               </div>
             </div>
-            <button class="sp-btn danger" disabled={busy} onclick={() => clearSiteData(site.domain)}>사이트 데이터 삭제</button>
+            <button
+              type="button"
+              class="sp-btn danger"
+              disabled={busy}
+              onclick={() => clearSiteData(site.domain)}
+            >
+              사이트 데이터 삭제
+            </button>
           </div>
         {/each}
       </div>
     {/if}
-    <div class="sp-desc">쿠키가 있는 사이트를 표시합니다. “사이트 데이터 삭제”는 해당 도메인의 쿠키, 로컬 저장소, IndexedDB 및 서비스 워커도 함께 정리합니다.</div>
+
+    <div class="group-footnote">
+      쿠키가 있는 사이트를 표시합니다. “사이트 데이터 삭제”는 해당 도메인의 쿠키, 로컬 저장소, IndexedDB 및 서비스 워커도 함께 정리합니다.
+    </div>
   </section>
 
-  <section class="sp-card">
+  <div class="sp-section-title">웹 캐시</div>
+  <section class="sp-group">
     <div class="sp-row">
       <div class="sp-copy">
         <div class="sp-title">캐시된 이미지 및 파일</div>
         <div class="sp-desc">로그인 상태와 북마크는 유지하면서 일반 프로필의 웹 캐시만 비웁니다.</div>
       </div>
-      <button class="sp-btn" disabled={busy} onclick={clearCache}>
-        <Database size={13} /> 캐시 비우기
+      <button type="button" class="sp-btn" disabled={busy} onclick={clearCache}>
+        <Database size={13} strokeWidth={1.8} /> 캐시 비우기
       </button>
     </div>
-    <div class="sp-status" aria-live="polite">{status}</div>
+    {#if status}
+      <div class="group-status" aria-live="polite">{status}</div>
+    {/if}
   </section>
+  <span class="sr-only" aria-live="polite">{status}</span>
 </div>
 
 <style>
+  .group-icon {
+    color: var(--accent);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  .title-with-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+
   .permission-grid {
     display: flex;
     flex-direction: column;
-    gap: 12px;
   }
 
   .permission-row {
+    min-width: 0;
+    padding: var(--setting-row-py, 10px) 14px;
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 14px;
+    border-bottom: 1px solid var(--row-divider);
+    transition: background 110ms var(--ease-apple);
   }
 
-  .permission-row .sp-select {
-    width: 104px;
+  .permission-row:hover {
+    background: var(--fill-2);
+  }
+
+  .permission-row:last-child {
+    border-bottom: none;
+  }
+
+  .perm-select-wrap {
     flex-shrink: 0;
+  }
+
+  .search-band {
+    padding: 9px 14px;
+  }
+
+  .search-field {
+    width: 100%;
+  }
+
+  .flush-list {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .search-band + .flush-list,
+  .search-band + .group-empty {
+    border-top: 1px solid var(--row-divider);
   }
 
   .cookie-list {
-    max-height: 380px;
+    max-height: 360px;
     overflow-y: auto;
-    padding-right: 2px;
   }
 
-  .sp-btn {
-    display: inline-flex;
+  .flush-row {
+    min-width: 0;
+    padding: 9px 14px;
+    display: flex;
     align-items: center;
-    justify-content: center;
-    gap: 5px;
+    justify-content: space-between;
+    gap: 12px;
+    transition: background 110ms var(--ease-apple);
   }
 
-  .sp-btn :global(svg),
-  .sp-list-main > :global(svg) {
-    display: block;
+  .flush-row + .flush-row {
+    border-top: 1px solid var(--row-divider);
+  }
+
+  .flush-row:hover {
+    background: var(--fill-2);
+  }
+
+  .row-icon {
+    color: var(--ink-3);
+    display: grid;
+    place-items: center;
     flex-shrink: 0;
+  }
+
+  .group-empty {
+    padding: 16px 14px;
+    color: var(--ink-3);
+    font-size: 12px;
+    text-align: center;
+  }
+
+  .group-footnote,
+  .group-status {
+    padding: 9px 14px;
+    border-top: 1px solid var(--row-divider);
+    color: var(--ink-2);
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+
+  .group-status {
+    color: var(--accent);
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  @media (max-width: 660px) {
+    .flush-row {
+      flex-wrap: wrap;
+      align-items: flex-start;
+    }
   }
 </style>

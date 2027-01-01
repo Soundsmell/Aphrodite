@@ -1,16 +1,46 @@
 :root {
-  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', 'Malgun Gothic', sans-serif;
-  --ease-spring: linear(
-    0,
-    0.58 8%,
-    0.89 16%,
-    1.036 26%,
-    1.026 40%,
-    1.004 58%,
-    1
-  );
+  --font-sans: 'Pretendard Variable', 'Pretendard', 'Segoe UI Variable Text', -apple-system, 'Segoe UI', 'Malgun Gothic', sans-serif;
+  --font-display: 'Segoe UI Variable Display', 'Pretendard Variable', 'Segoe UI', sans-serif;
+  --font-mono: 'Cascadia Mono', 'JetBrains Mono', ui-monospace, Consolas, monospace;
+
+  /* Smooth, zero-wobble Apple damped spring curves */
+  --ease-spring: linear(0, 0.56 12%, 0.84 26%, 0.96 42%, 1.004 60%, 1);
+  --ease-apple: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-press: cubic-bezier(0.2, 0, 0, 1);
   --ease-out-quint: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-crisp: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Continuous Apple radii */
+  --radius-modal: 16px;
+  --radius-floating: 15px;
+  --radius-stage: 14px;
+  --radius-pill: 11px;
+  --radius-item: 9px;
+  --radius-panel: 15px;
+  --radius-control: 9px;
+
+  /* Compact density defaults */
+  --topbar-height: 40px;
+  --mini-sidebar-w: 64px;
+  --tab-row-h: 32px;
+  --setting-row-py: 10px;
+  --control-h: 28px;
+}
+
+[data-density='compact'] {
+  --topbar-height: 40px;
+  --mini-sidebar-w: 64px;
+  --tab-row-h: 32px;
+  --setting-row-py: 10px;
+  --control-h: 28px;
+}
+
+[data-density='comfortable'] {
+  --topbar-height: 44px;
+  --mini-sidebar-w: 68px;
+  --tab-row-h: 36px;
+  --setting-row-py: 12px;
+  --control-h: 32px;
 }
 
 *,
@@ -39,131 +69,378 @@ body,
 
 button,
 input,
-select {
+select,
+textarea {
   font-family: inherit;
   color: inherit;
 }
 
-/* Light: Pure Crystal — lets bright/pastel wallpapers shine clearly */
-[data-theme='light-crystal'] {
-  color: rgba(18, 22, 30, 0.9);
-  --shell-rgb: 255, 255, 255;
-  --shell-bg: rgba(var(--shell-rgb), calc(var(--glass-alpha, 0.44) * 0.28));
-  --ink-1: rgba(18, 22, 30, 0.9);
-  --ink-2: rgba(24, 28, 38, 0.64);
-  --ink-3: rgba(24, 28, 38, 0.42);
-  --capsule-bg: rgba(255, 255, 255, 0.56);
-  --capsule-hover: rgba(255, 255, 255, 0.72);
-  --capsule-shadow:
-    0 2px 10px rgba(15, 23, 42, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, calc(0.45 + 0.45 * var(--rim-intensity, 0.45)));
-  --tile-bg: rgba(255, 255, 255, 0.36);
-  --tile-hover: rgba(255, 255, 255, 0.54);
-  --row-hover: rgba(255, 255, 255, 0.3);
-  --divider-bg: linear-gradient(90deg, transparent, rgba(18, 22, 30, 0.1), transparent);
-  --pane-divider: rgba(18, 22, 30, calc(0.06 + 0.1 * var(--rim-intensity, 0.45)));
-  --stage-border: rgba(18, 22, 30, calc(0.06 + 0.14 * var(--rim-intensity, 0.45)));
-  --stage-empty-bg: rgba(255, 255, 255, calc(var(--glass-alpha, 0.44) * 0.72));
-  --modal-bg: rgba(250, 251, 254, 0.84);
-  --modal-border: rgba(255, 255, 255, 0.72);
-  --modal-shadow: 0 16px 44px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --chip-bg: rgba(18, 22, 30, 0.06);
-  --chip-active: rgba(255, 255, 255, 0.84);
-  --backdrop-dim: rgba(240, 243, 250, 0.12);
-  --accent: rgba(18, 22, 30, 0.86);
-  --accent-fg: #ffffff;
-  --accent-soft: rgba(18, 22, 30, 0.08);
-  --slider-track: rgba(18, 22, 30, 0.13);
-  --slider-thumb: #181c24;
-  --slider-thumb-border: rgba(255, 255, 255, 0.85);
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
-/* Light: Frost — soft milky frosted glass */
-[data-theme='light-frost'] {
-  color: rgba(18, 22, 30, 0.9);
-  --shell-rgb: 246, 248, 253;
-  --shell-bg: rgba(var(--shell-rgb), calc(var(--glass-alpha, 0.44) * 0.9));
-  --ink-1: rgba(18, 22, 30, 0.9);
-  --ink-2: rgba(24, 28, 38, 0.64);
-  --ink-3: rgba(24, 28, 38, 0.42);
-  --capsule-bg: rgba(255, 255, 255, 0.68);
-  --capsule-hover: rgba(255, 255, 255, 0.82);
-  --capsule-shadow:
-    0 2px 10px rgba(15, 23, 42, 0.05),
-    inset 0 1px 0 rgba(255, 255, 255, calc(0.5 + 0.45 * var(--rim-intensity, 0.45)));
-  --tile-bg: rgba(255, 255, 255, 0.46);
-  --tile-hover: rgba(255, 255, 255, 0.64);
-  --row-hover: rgba(255, 255, 255, 0.38);
-  --divider-bg: linear-gradient(90deg, transparent, rgba(18, 22, 30, 0.11), transparent);
-  --pane-divider: rgba(18, 22, 30, calc(0.06 + 0.1 * var(--rim-intensity, 0.45)));
-  --stage-border: rgba(18, 22, 30, calc(0.06 + 0.14 * var(--rim-intensity, 0.45)));
-  --stage-empty-bg: rgba(255, 255, 255, calc(var(--glass-alpha, 0.44) * 0.78));
-  --modal-bg: rgba(248, 250, 254, 0.88);
-  --modal-border: rgba(255, 255, 255, 0.8);
-  --modal-shadow: 0 16px 44px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.94);
-  --chip-bg: rgba(18, 22, 30, 0.06);
-  --chip-active: rgba(255, 255, 255, 0.9);
-  --backdrop-dim: rgba(240, 243, 250, 0.16);
-  --accent: rgba(18, 22, 30, 0.86);
-  --accent-fg: #ffffff;
-  --accent-soft: rgba(18, 22, 30, 0.08);
-  --slider-track: rgba(18, 22, 30, 0.13);
-  --slider-thumb: #181c24;
-  --slider-thumb-border: rgba(255, 255, 255, 0.85);
+/* ==========================================================================
+   Dark Primary: Apple macOS Dark Vibrancy + Windows 11 DWM Acrylic
+   Neutral dark gray (#1c1c1e), soft borderless fills, zero rim highlights
+   ========================================================================== */
+[data-theme='dark-vibrancy'] {
+  color-scheme: dark;
+  color: #f5f5f7;
+
+  /* Deep Apple obsidian dark vibrancy base (immune to bright wallpaper washout) */
+  --bg-void: #0e0e12;
+  --shell-rgb: 16, 16, 20;
+  --shell-bg: rgba(var(--shell-rgb), var(--glass-alpha, 0.78));
+  --bg-rail: rgba(var(--shell-rgb), calc(var(--glass-alpha, 0.78) * 0.94));
+
+  /* Soft borderless elevation fills */
+  --fill-1: rgba(255, 255, 255, 0.065);
+  --fill-2: rgba(255, 255, 255, 0.105);
+  --fill-active: rgba(255, 255, 255, 0.14);
+  --bg-recessed: rgba(0, 0, 0, 0.22);
+
+  /* macOS Sequoia 3-Tier Surface System (Dark) */
+  --modal-canvas-bg: rgba(24, 24, 28, 0.985);
+  --modal-sidebar-bg: rgba(19, 19, 23, 0.985);
+  --group-bg: #232329;
+  --group-border: rgba(255, 255, 255, 0.10);
+  --row-divider: rgba(255, 255, 255, 0.095);
+  --control-bg: #303038;
+  --control-border: rgba(255, 255, 255, 0.13);
+  --control-hover: #3a3a44;
+  --control-active: #464652;
+
+  /* Floating frosted sheet (high-opacity so sibling WebContentsView text never bleeds through) */
+  --sheet-bg: rgba(18, 18, 22, 0.96);
+  --sheet-blur: blur(24px) saturate(140%);
+  --sheet-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.52),
+    0 4px 16px rgba(0, 0, 0, 0.28);
+  --sheet-border: rgba(255, 255, 255, 0.11);
+  --settings-sidebar-bg: rgba(255, 255, 255, 0.035);
+
+  /* Subtle hairline divider (used sparingly inside sheets/groups) */
+  --border-hairline: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --rim-top: transparent;
+
+  /* Apple Ink Ramp */
+  --ink-1: #f5f5f7;
+  --ink-2: rgba(235, 235, 245, 0.62);
+  --ink-3: rgba(235, 235, 245, 0.38);
+
+  /* Dynamic Accent */
+  --accent: var(--user-accent, #0a84ff);
+  --accent-fg: var(--user-accent-fg, #ffffff);
+  --accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
+  --accent-ring: color-mix(in srgb, var(--accent) 42%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 48%, transparent);
+
+  /* Semantic Status */
+  --danger: #ff453a;
+  --danger-soft: rgba(255, 69, 58, 0.16);
+  --danger-border: rgba(255, 69, 58, 0.34);
+
+  /* Compatibility aliases */
+  --modal-bg: var(--sheet-bg);
+  --modal-blur: var(--sheet-blur);
+  --modal-shadow: var(--sheet-shadow);
+  --modal-border: var(--border-hairline);
+  --bg-surface: var(--fill-1);
+  --bg-surface-hover: var(--fill-2);
+  --bg-surface-active: var(--fill-active);
+
+  --capsule-bg: var(--fill-1);
+  --capsule-hover: var(--fill-2);
+  --capsule-shadow: none;
+  --tile-bg: var(--fill-1);
+  --tile-hover: var(--fill-2);
+  --row-hover: var(--fill-2);
+  --chip-bg: var(--fill-1);
+  --chip-active: var(--fill-active);
+  --divider-bg: var(--border-hairline);
+  --pane-divider: var(--border-hairline);
+  --stage-border: transparent;
+  --stage-empty-bg: rgba(16, 16, 20, calc(0.45 + var(--glass-alpha, 0.78) * 0.45));
+  --backdrop-dim: rgba(0, 0, 0, 0.34);
+
+  /* Controls & Scrollbars */
+  --slider-track: rgba(255, 255, 255, 0.16);
+  --slider-thumb: #ffffff;
+  --slider-thumb-border: rgba(0, 0, 0, 0.16);
+  --scroll-thumb: rgba(235, 235, 245, 0.22);
+  --scroll-thumb-hover: rgba(235, 235, 245, 0.4);
 }
 
-/* Dark: Uniform Smoky Neutral Stained Glass (no 8-bit gradient banding) */
-[data-theme='dark-stained'] {
-  color: rgba(244, 246, 250, 0.92);
-  --shell-rgb: 24, 26, 31;
-  --shell-bg: rgba(var(--shell-rgb), var(--glass-alpha, 0.52));
-  --ink-1: rgba(244, 246, 250, 0.92);
-  --ink-2: rgba(226, 230, 238, 0.66);
-  --ink-3: rgba(208, 214, 224, 0.44);
-  --capsule-bg: rgba(255, 255, 255, 0.11);
-  --capsule-hover: rgba(255, 255, 255, 0.16);
-  --capsule-shadow:
-    0 4px 14px rgba(0, 0, 0, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, calc(0.05 + 0.24 * var(--rim-intensity, 0.45)));
-  --tile-bg: rgba(255, 255, 255, 0.07);
-  --tile-hover: rgba(255, 255, 255, 0.125);
-  --row-hover: rgba(255, 255, 255, 0.07);
-  --divider-bg: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.11), transparent);
-  --pane-divider: rgba(255, 255, 255, calc(0.04 + 0.14 * var(--rim-intensity, 0.45)));
-  --stage-border: rgba(255, 255, 255, calc(0.05 + 0.18 * var(--rim-intensity, 0.45)));
-  --stage-empty-bg: rgba(10, 12, 16, calc(var(--glass-alpha, 0.44) * 0.65));
-  --modal-bg: rgba(28, 30, 36, 0.86);
-  --modal-border: rgba(255, 255, 255, 0.11);
-  --modal-shadow: 0 20px 52px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.12);
-  --chip-bg: rgba(255, 255, 255, 0.07);
-  --chip-active: rgba(255, 255, 255, 0.18);
-  --backdrop-dim: rgba(6, 8, 12, 0.18);
-  --accent: rgba(244, 246, 250, 0.88);
-  --accent-fg: #14161b;
-  --accent-soft: rgba(255, 255, 255, 0.12);
-  --slider-track: rgba(255, 255, 255, 0.15);
-  --slider-thumb: #f4f6fa;
-  --slider-thumb-border: rgba(18, 22, 30, 0.35);
+[data-theme='dark-vibrancy'][data-window-focused='false'] {
+  --shell-bg: rgba(14, 14, 18, 0.965);
 }
 
-[data-pure='true'][data-theme='light-crystal'],
-[data-pure='true'][data-theme='light-frost'],
-[data-pure='true'][data-theme='dark-stained'] {
-  --shell-bg: rgba(var(--shell-rgb), var(--glass-alpha, 0.25));
+/* ==========================================================================
+   Light Vibrancy: Apple macOS Light Vibrancy
+   Clean neutral off-white (#f5f5f7), soft borderless fills
+   ========================================================================== */
+[data-theme='light-vibrancy'] {
+  color-scheme: light;
+  color: #1d1d1f;
+
+  --bg-void: #f5f5f7;
+  --shell-rgb: 245, 245, 247;
+  --shell-bg: rgba(var(--shell-rgb), calc(var(--glass-alpha, 0.78) * 0.78));
+  --bg-rail: rgba(var(--shell-rgb), calc(var(--glass-alpha, 0.78) * 0.72));
+
+  --fill-1: rgba(0, 0, 0, 0.045);
+  --fill-2: rgba(0, 0, 0, 0.075);
+  --fill-active: rgba(0, 0, 0, 0.10);
+  --bg-recessed: rgba(0, 0, 0, 0.045);
+
+  /* macOS Sequoia 3-Tier Surface System (Light) */
+  --modal-canvas-bg: rgba(244, 244, 248, 0.985);
+  --modal-sidebar-bg: rgba(235, 235, 241, 0.985);
+  --group-bg: #ffffff;
+  --group-border: rgba(0, 0, 0, 0.09);
+  --row-divider: rgba(0, 0, 0, 0.08);
+  --control-bg: rgba(0, 0, 0, 0.065);
+  --control-border: rgba(0, 0, 0, 0.11);
+  --control-hover: rgba(0, 0, 0, 0.105);
+  --control-active: #ffffff;
+
+  --sheet-bg: rgba(248, 248, 250, 0.97);
+  --sheet-blur: blur(24px) saturate(140%);
+  --sheet-shadow:
+    0 20px 56px rgba(0, 0, 0, 0.18),
+    0 2px 10px rgba(0, 0, 0, 0.09);
+  --sheet-border: rgba(0, 0, 0, 0.09);
+  --settings-sidebar-bg: rgba(0, 0, 0, 0.025);
+
+  --border-hairline: rgba(0, 0, 0, 0.07);
+  --border-strong: rgba(0, 0, 0, 0.12);
+  --rim-top: transparent;
+
+  --ink-1: #1d1d1f;
+  --ink-2: rgba(60, 60, 67, 0.66);
+  --ink-3: rgba(60, 60, 67, 0.38);
+
+  --accent: var(--user-accent, #0a84ff);
+  --accent-fg: var(--user-accent-fg, #ffffff);
+  --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+  --accent-ring: color-mix(in srgb, var(--accent) 34%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 40%, transparent);
+
+  --danger: #ff3b30;
+  --danger-soft: rgba(255, 59, 48, 0.12);
+  --danger-border: rgba(255, 59, 48, 0.28);
+
+  --modal-bg: var(--sheet-bg);
+  --modal-blur: var(--sheet-blur);
+  --modal-shadow: var(--sheet-shadow);
+  --modal-border: var(--border-hairline);
+  --bg-surface: var(--fill-1);
+  --bg-surface-hover: var(--fill-2);
+  --bg-surface-active: var(--fill-active);
+
+  --capsule-bg: var(--fill-1);
+  --capsule-hover: var(--fill-2);
+  --capsule-shadow: none;
+  --tile-bg: var(--fill-1);
+  --tile-hover: var(--fill-2);
+  --row-hover: var(--fill-2);
+  --chip-bg: var(--fill-1);
+  --chip-active: var(--fill-active);
+  --divider-bg: var(--border-hairline);
+  --pane-divider: var(--border-hairline);
+  --stage-border: transparent;
+  --stage-empty-bg: rgba(245, 245, 247, calc(0.60 + var(--glass-alpha, 0.78) * 0.32));
+  --backdrop-dim: rgba(0, 0, 0, 0.16);
+
+  --slider-track: rgba(0, 0, 0, 0.14);
+  --slider-thumb: #ffffff;
+  --slider-thumb-border: rgba(0, 0, 0, 0.12);
+  --scroll-thumb: rgba(0, 0, 0, 0.18);
+  --scroll-thumb-hover: rgba(0, 0, 0, 0.34);
 }
 
-[data-solid='true'][data-theme='light-crystal'],
-[data-solid='true'][data-theme='light-frost'] {
-  --shell-bg: #eef1f6;
+[data-theme='light-vibrancy'][data-window-focused='false'] {
+  --shell-bg: rgba(242, 242, 247, 0.965);
 }
 
-[data-solid='true'][data-theme='dark-stained'] {
-  --shell-bg: #181a20;
+/* ==========================================================================
+   Dark Solid: Opaque neutral Apple dark gray (#1c1c1e)
+   ========================================================================== */
+[data-theme='dark-solid'] {
+  color-scheme: dark;
+  color: #f5f5f7;
+
+  --bg-void: #141416;
+  --shell-rgb: 28, 28, 30;
+  --shell-bg: #1c1c1e;
+  --bg-rail: #1c1c1e;
+
+  --fill-1: rgba(255, 255, 255, 0.065);
+  --fill-2: rgba(255, 255, 255, 0.105);
+  --fill-active: rgba(255, 255, 255, 0.14);
+  --bg-recessed: rgba(0, 0, 0, 0.24);
+
+  /* macOS Sequoia 3-Tier Surface System (Dark) */
+  --modal-canvas-bg: rgba(24, 24, 28, 0.985);
+  --modal-sidebar-bg: rgba(19, 19, 23, 0.985);
+  --group-bg: #232329;
+  --group-border: rgba(255, 255, 255, 0.10);
+  --row-divider: rgba(255, 255, 255, 0.095);
+  --control-bg: #303038;
+  --control-border: rgba(255, 255, 255, 0.13);
+  --control-hover: #3a3a44;
+  --control-active: #464652;
+
+  --sheet-bg: rgba(28, 28, 30, 0.96);
+  --sheet-blur: none;
+  --sheet-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.52),
+    0 4px 16px rgba(0, 0, 0, 0.28);
+  --sheet-border: rgba(255, 255, 255, 0.11);
+  --settings-sidebar-bg: rgba(255, 255, 255, 0.035);
+
+  --border-hairline: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --rim-top: transparent;
+
+  --ink-1: #f5f5f7;
+  --ink-2: rgba(235, 235, 245, 0.62);
+  --ink-3: rgba(235, 235, 245, 0.38);
+
+  --accent: var(--user-accent, #0a84ff);
+  --accent-fg: var(--user-accent-fg, #ffffff);
+  --accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
+  --accent-ring: color-mix(in srgb, var(--accent) 42%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 48%, transparent);
+
+  --danger: #ff453a;
+  --danger-soft: rgba(255, 69, 58, 0.16);
+  --danger-border: rgba(255, 69, 58, 0.34);
+
+  --modal-bg: var(--sheet-bg);
+  --modal-blur: var(--sheet-blur);
+  --modal-shadow: var(--sheet-shadow);
+  --modal-border: var(--border-hairline);
+  --bg-surface: var(--fill-1);
+  --bg-surface-hover: var(--fill-2);
+  --bg-surface-active: var(--fill-active);
+
+  --capsule-bg: var(--fill-1);
+  --capsule-hover: var(--fill-2);
+  --capsule-shadow: none;
+  --tile-bg: var(--fill-1);
+  --tile-hover: var(--fill-2);
+  --row-hover: var(--fill-2);
+  --chip-bg: var(--fill-1);
+  --chip-active: var(--fill-active);
+  --divider-bg: var(--border-hairline);
+  --pane-divider: var(--border-hairline);
+  --stage-border: transparent;
+  --stage-empty-bg: #1c1c1e;
+  --backdrop-dim: rgba(0, 0, 0, 0.38);
+
+  --slider-track: rgba(255, 255, 255, 0.16);
+  --slider-thumb: #ffffff;
+  --slider-thumb-border: rgba(0, 0, 0, 0.16);
+  --scroll-thumb: rgba(235, 235, 245, 0.22);
+  --scroll-thumb-hover: rgba(235, 235, 245, 0.4);
+}
+
+/* ==========================================================================
+   Light Solid: Opaque neutral Apple off-white (#f5f5f7)
+   ========================================================================== */
+[data-theme='light-solid'] {
+  color-scheme: light;
+  color: #1d1d1f;
+
+  --bg-void: #e5e5ea;
+  --shell-rgb: 245, 245, 247;
+  --shell-bg: #f5f5f7;
+  --bg-rail: #f5f5f7;
+
+  --fill-1: rgba(0, 0, 0, 0.045);
+  --fill-2: rgba(0, 0, 0, 0.075);
+  --fill-active: rgba(0, 0, 0, 0.10);
+  --bg-recessed: rgba(0, 0, 0, 0.045);
+
+  /* macOS Sequoia 3-Tier Surface System (Light) */
+  --modal-canvas-bg: rgba(244, 244, 248, 0.985);
+  --modal-sidebar-bg: rgba(235, 235, 241, 0.985);
+  --group-bg: #ffffff;
+  --group-border: rgba(0, 0, 0, 0.09);
+  --row-divider: rgba(0, 0, 0, 0.08);
+  --control-bg: rgba(0, 0, 0, 0.065);
+  --control-border: rgba(0, 0, 0, 0.11);
+  --control-hover: rgba(0, 0, 0, 0.105);
+  --control-active: #ffffff;
+
+  --sheet-bg: rgba(248, 248, 250, 0.97);
+  --sheet-blur: none;
+  --sheet-shadow:
+    0 20px 56px rgba(0, 0, 0, 0.18),
+    0 2px 10px rgba(0, 0, 0, 0.09);
+  --sheet-border: rgba(0, 0, 0, 0.09);
+  --settings-sidebar-bg: rgba(0, 0, 0, 0.025);
+
+  --border-hairline: rgba(0, 0, 0, 0.07);
+  --border-strong: rgba(0, 0, 0, 0.12);
+  --rim-top: transparent;
+
+  --ink-1: #1d1d1f;
+  --ink-2: rgba(60, 60, 67, 0.66);
+  --ink-3: rgba(60, 60, 67, 0.38);
+
+  --accent: var(--user-accent, #0a84ff);
+  --accent-fg: var(--user-accent-fg, #ffffff);
+  --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+  --accent-ring: color-mix(in srgb, var(--accent) 34%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 40%, transparent);
+
+  --danger: #ff3b30;
+  --danger-soft: rgba(255, 59, 48, 0.12);
+  --danger-border: rgba(255, 59, 48, 0.28);
+
+  --modal-bg: var(--sheet-bg);
+  --modal-blur: var(--sheet-blur);
+  --modal-shadow: var(--sheet-shadow);
+  --modal-border: var(--border-hairline);
+  --bg-surface: var(--fill-1);
+  --bg-surface-hover: var(--fill-2);
+  --bg-surface-active: var(--fill-active);
+
+  --capsule-bg: var(--fill-1);
+  --capsule-hover: var(--fill-2);
+  --capsule-shadow: none;
+  --tile-bg: var(--fill-1);
+  --tile-hover: var(--fill-2);
+  --row-hover: var(--fill-2);
+  --chip-bg: var(--fill-1);
+  --chip-active: var(--fill-active);
+  --divider-bg: var(--border-hairline);
+  --pane-divider: var(--border-hairline);
+  --stage-border: transparent;
+  --stage-empty-bg: #f5f5f7;
+  --backdrop-dim: rgba(0, 0, 0, 0.18);
+
+  --slider-track: rgba(0, 0, 0, 0.14);
+  --slider-thumb: #ffffff;
+  --slider-thumb-border: rgba(0, 0, 0, 0.12);
+  --scroll-thumb: rgba(0, 0, 0, 0.18);
+  --scroll-thumb-hover: rgba(0, 0, 0, 0.34);
+}
+
+/* ==========================================================================
+   Custom Slim Scrollbars
+   ========================================================================== */
+.thin-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
 }
 
 .thin-scroll::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
+  width: 6px;
+  height: 6px;
 }
 
 .thin-scroll::-webkit-scrollbar-track {
@@ -171,31 +448,47 @@ select {
 }
 
 .thin-scroll::-webkit-scrollbar-thumb {
-  background: rgba(128, 138, 156, 0.25);
+  background: var(--scroll-thumb);
   border-radius: 999px;
+  border: 1px solid transparent;
+  background-clip: content-box;
 }
 
 .thin-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 138, 156, 0.42);
+  background: var(--scroll-thumb-hover);
+  background-clip: content-box;
 }
 
+.thin-scroll::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ==========================================================================
+   Apple-style Range Sliders
+   ========================================================================== */
 input[type='range'] {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 18px;
+  height: 20px;
+  margin: 0;
   background: transparent;
   cursor: pointer;
 }
 
-input[type='range']:focus:not(:focus-visible) {
+input[type='range']:focus {
   outline: none;
 }
 
 input[type='range']::-webkit-slider-runnable-track {
-  height: 5px;
+  height: 4px;
   border-radius: 999px;
-  background: var(--slider-track, rgba(128, 138, 156, 0.2));
+  background: var(--slider-track);
+  transition: background 140ms var(--ease-apple);
+}
+
+input[type='range']:hover::-webkit-slider-runnable-track {
+  background: color-mix(in srgb, var(--accent) 30%, var(--slider-track));
 }
 
 input[type='range']::-webkit-slider-thumb {
@@ -203,25 +496,63 @@ input[type='range']::-webkit-slider-thumb {
   appearance: none;
   width: 15px;
   height: 15px;
-  margin-top: -5px;
+  margin-top: -5.5px;
   border-radius: 999px;
-  background: var(--slider-thumb, #f4f6fa);
-  border: 1.5px solid var(--slider-thumb-border, rgba(255, 255, 255, 0.6));
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
-  transition: transform 180ms var(--ease-spring);
+  background: var(--slider-thumb);
+  border: 0.5px solid var(--slider-thumb-border);
+  box-shadow:
+    0 1px 4px rgba(0, 0, 0, 0.28),
+    0 0 1px rgba(0, 0, 0, 0.2);
+  transition:
+    transform 180ms var(--ease-spring),
+    box-shadow 140ms var(--ease-apple);
 }
 
 input[type='range']:hover::-webkit-slider-thumb {
-  transform: scale(1.12);
+  transform: scale(1.08);
 }
 
 input[type='range']:active::-webkit-slider-thumb {
-  transform: scale(0.94);
+  transform: scale(0.95);
+  transition-duration: 70ms;
 }
 
-:where(button, input, [role='button'], [role='separator']):focus-visible {
-  outline: 2px solid var(--ink-2);
+input[type='range']:focus-visible::-webkit-slider-thumb {
+  box-shadow:
+    0 0 0 3px var(--accent-ring),
+    0 1px 4px rgba(0, 0, 0, 0.28);
+}
+
+/* ==========================================================================
+   Accessible Focus Rings
+   ========================================================================== */
+:where(
+    button,
+    input:not([type='range']),
+    select,
+    textarea,
+    a,
+    [role='button'],
+    [role='combobox'],
+    [role='option'],
+    [role='separator'],
+    [role='slider'],
+    [role='switch'],
+    [role='tab']
+  ):focus-visible {
+  outline: 2px solid var(--accent-ring);
   outline-offset: 2px;
+}
+
+/* ==========================================================================
+   Motion Restraint (Reduced Motion & User Animation Toggle)
+   ========================================================================== */
+[data-animations='off'] *,
+[data-animations='off'] *::before,
+[data-animations='off'] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

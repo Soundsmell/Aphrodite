@@ -1,4 +1,10 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import { join } from 'node:path';
 import { app, safeStorage } from 'electron';
+import { DEFAULT_THEME } from '@shared/types/theme';
+import { LocalStateStore } from '../storage/LocalStateStore';
 import type { AppCoordinatorContext, BrowserInstance } from '../types';
 import {
   normalizeShortcut,
@@ -7,54 +13,1172 @@ import {
 } from '@shared/utils/shortcuts';
 import { buildGoogleAiModeUrl, resolveInputToUrl } from '@shared/utils/url';
 
+const SAMPLE_WEB_PAGE_HTML = `<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>Design Journal — Spatial Interfaces</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    min-height: 220vh;
+    font-family: "Pretendard", "Segoe UI Variable", -apple-system, sans-serif;
+    color: #f5f5f7;
+    background:
+      radial-gradient(circle at 18% 12%, rgba(10, 132, 255, 0.28), transparent 42%),
+      radial-gradient(circle at 82% 18%, rgba(94, 92, 230, 0.26), transparent 44%),
+      radial-gradient(circle at 52% 62%, rgba(48, 209, 88, 0.14), transparent 48%),
+      linear-gradient(180deg, #0f1117 0%, #141722 45%, #0c0e14 100%);
+    padding: 56px 72px;
+    line-height: 1.58;
+  }
+  .eyebrow {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #64d2ff;
+    margin-bottom: 14px;
+  }
+  h1 {
+    font-size: 44px;
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1.12;
+    max-width: 760px;
+    margin-bottom: 16px;
+  }
+  .lead {
+    font-size: 17px;
+    color: rgba(245, 245, 247, 0.72);
+    max-width: 680px;
+    margin-bottom: 40px;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 18px;
+    margin-bottom: 36px;
+  }
+  .card {
+    background: rgba(255, 255, 255, 0.055);
+    border-radius: 16px;
+    padding: 22px;
+    backdrop-filter: blur(18px);
+  }
+  .metric {
+    font-size: 30px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    margin-bottom: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+  .label {
+    font-size: 13px;
+    color: rgba(245, 245, 247, 0.62);
+  }
+  .article {
+    display: grid;
+    grid-template-columns: 1.6fr 1fr;
+    gap: 24px;
+  }
+  .panel {
+    background: rgba(255, 255, 255, 0.04);
+    border-radius: 18px;
+    padding: 28px;
+  }
+  h2 {
+    font-size: 20px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    margin-bottom: 12px;
+  }
+  p {
+    color: rgba(245, 245, 247, 0.7);
+    font-size: 14.5px;
+    margin-bottom: 14px;
+  }
+  .bar {
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+    margin: 12px 0 18px;
+  }
+  .bar > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, #0a84ff, #64d2ff);
+  }
+</style>
+</head>
+<body>
+  <div class="eyebrow">Aphrodite · Spatial Web Canvas</div>
+  <h1>Quiet chrome lets every webpage breathe.</h1>
+  <p class="lead">
+    Translucent vibrancy frames, damped GPU-only transitions, and a Dynamic Island
+    top capsule keep controls invisible until intent brings them forward.
+  </p>
+  <section class="grid">
+    <div class="card">
+      <div class="metric">120 Hz</div>
+      <div class="label">GPU-composited transform &amp; opacity cadence</div>
+    </div>
+    <div class="card">
+      <div class="metric">48 px</div>
+      <div class="label">Default slim vibrancy rail with hover expansion</div>
+    </div>
+    <div class="card">
+      <div class="metric">1.4 s</div>
+      <div class="label">Micro-pill linger before collapsing to hover lip</div>
+    </div>
+  </section>
+  <section class="article">
+    <div class="panel">
+      <h2>Layered Materials &amp; Depth</h2>
+      <p>
+        Rather than drawing heavy hairline borders around every panel, hierarchy emerges
+        from soft translucent fill steps and calibrated backdrop saturation. Native web
+        views stay cleanly rounded with zero compositor re-attachment across tab switches.
+      </p>
+      <p>
+        When scrolling down an article, the top chrome slides away smoothly and leaves a
+        subtle centered pill—expanding on pointer hover into a floating capsule with back,
+        forward, reload, domain identity, bookmarking, and shield controls.
+      </p>
+    </div>
+    <div class="panel">
+      <h2>Compositor Budget</h2>
+      <div class="label">Frame pacing headroom</div>
+      <div class="bar"><span style="width: 88%"></span></div>
+      <div class="label">Layer stability across tab switches</div>
+      <div class="bar"><span style="width: 96%"></span></div>
+      <div class="label">Backdrop blur efficiency</div>
+      <div class="bar"><span style="width: 82%"></span></div>
+    </div>
+  </section>
+</body>
+</html>`;
+
+async function waitForCondition(
+  check: () => Promise<boolean> | boolean,
+  timeoutMs = 2000,
+  intervalMs = 25
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await check()) return true;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return Boolean(await check());
+}
+
+async function waitForPaint(ms = 240): Promise<void> {
+  await new Promise((r) => setTimeout(r, ms));
+}
+
+function isOverlayTopmost(inst: BrowserInstance): boolean {
+  const children = inst.windowManager.win.contentView.children;
+  return children.length > 0 && children[children.length - 1] === inst.viewCoordinator.overlayView;
+}
+
+function isViewZOrderValid(inst: BrowserInstance): boolean {
+  const children = inst.windowManager.win.contentView.children;
+  const dockIdx = children.indexOf(inst.viewCoordinator.dockView);
+  const overlayIdx = children.indexOf(inst.viewCoordinator.overlayView);
+  const activeTab = inst.tabManager.getActiveTab();
+  const tabIdx = activeTab?.view ? children.indexOf(activeTab.view) : -1;
+  if (dockIdx < 0 || overlayIdx < 0 || overlayIdx !== children.length - 1) return false;
+  if (dockIdx >= overlayIdx) return false;
+  if (activeTab?.view && (tabIdx < 0 || tabIdx >= dockIdx)) return false;
+  return true;
+}
+
+async function captureCompositedWindowPng(
+  ctx: AppCoordinatorContext,
+  inst: BrowserInstance,
+  outputPath: string,
+  width = 1360,
+  height = 880
+): Promise<void> {
+  const win = inst.windowManager.win;
+  const settings = ctx.stateStore.getSettings();
+  const shellImg = await win.webContents.capturePage();
+  const shellDataUrl = shellImg.toDataURL();
+
+  let tabLayer: {
+    dataUrl: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    radius: number;
+  } | null = null;
+  const activeTab = inst.tabManager.getActiveTab();
+  if (activeTab?.view && !activeTab.view.webContents.isDestroyed()) {
+    const bounds = activeTab.view.getBounds();
+    if (bounds.width > 0 && bounds.height > 0) {
+      const tabImg = await activeTab.view.webContents.capturePage();
+      const pad = settings.theme.padding;
+      tabLayer = {
+        dataUrl: tabImg.toDataURL(),
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        radius: pad > 0 ? settings.theme.borderRadius : 0
+      };
+    }
+  }
+
+  let dockLayer: {
+    dataUrl: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null = null;
+  const dockView = inst.viewCoordinator.dockView;
+  if (!dockView.webContents.isDestroyed()) {
+    const db = dockView.getBounds();
+    if (db.width > 0 && db.height > 0) {
+      const dockImg = await dockView.webContents.capturePage();
+      dockLayer = {
+        dataUrl: dockImg.toDataURL(),
+        x: db.x,
+        y: db.y,
+        width: db.width,
+        height: db.height
+      };
+    }
+  }
+
+  let overlayLayer: {
+    dataUrl: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null = null;
+  const overlayView = inst.viewCoordinator.overlayView;
+  if (!overlayView.webContents.isDestroyed()) {
+    const ob = overlayView.getBounds();
+    if (ob.width > 0 && ob.height > 0) {
+      const overlayImg = await overlayView.webContents.capturePage();
+      overlayLayer = {
+        dataUrl: overlayImg.toDataURL(),
+        x: ob.x,
+        y: ob.y,
+        width: ob.width,
+        height: ob.height
+      };
+    }
+  }
+
+  const compositedDataUrl = (await win.webContents.executeJavaScript(`(async () => {
+    const loadImg = (src) => new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = (err) => reject(err);
+      img.src = src;
+    });
+    const canvas = document.createElement('canvas');
+    canvas.width = ${width};
+    canvas.height = ${height};
+    const ctx2d = canvas.getContext('2d');
+    if (!ctx2d) throw new Error('2D context unavailable');
+    ctx2d.imageSmoothingEnabled = true;
+    ctx2d.imageSmoothingQuality = 'high';
+
+    const baseGrad = ctx2d.createLinearGradient(0, 0, ${width}, ${height});
+    baseGrad.addColorStop(0, '#0d0f17');
+    baseGrad.addColorStop(0.5, '#131622');
+    baseGrad.addColorStop(1, '#090a10');
+    ctx2d.fillStyle = baseGrad;
+    ctx2d.fillRect(0, 0, ${width}, ${height});
+
+    const shellImgEl = await loadImg(${JSON.stringify(shellDataUrl)});
+    ctx2d.drawImage(shellImgEl, 0, 0, ${width}, ${height});
+
+    const tabLayer = ${JSON.stringify(tabLayer)};
+    if (tabLayer) {
+      const tabImgEl = await loadImg(tabLayer.dataUrl);
+      ctx2d.save();
+      const { x, y, width: w, height: h, radius: r } = tabLayer;
+      if (r > 0) {
+        const rr = Math.min(r, w / 2, h / 2);
+        ctx2d.beginPath();
+        ctx2d.moveTo(x + rr, y);
+        ctx2d.arcTo(x + w, y, x + w, y + h, rr);
+        ctx2d.arcTo(x + w, y + h, x, y + h, rr);
+        ctx2d.arcTo(x, y + h, x, y, rr);
+        ctx2d.arcTo(x, y, x + w, y, rr);
+        ctx2d.closePath();
+        ctx2d.clip();
+      }
+      ctx2d.drawImage(tabImgEl, x, y, w, h);
+      ctx2d.restore();
+    }
+
+    const dockLayer = ${JSON.stringify(dockLayer)};
+    if (dockLayer) {
+      const dockImgEl = await loadImg(dockLayer.dataUrl);
+      ctx2d.drawImage(
+        dockImgEl,
+        dockLayer.x,
+        dockLayer.y,
+        dockLayer.width,
+        dockLayer.height
+      );
+    }
+
+    const overlayLayer = ${JSON.stringify(overlayLayer)};
+    if (overlayLayer) {
+      const overlayImgEl = await loadImg(overlayLayer.dataUrl);
+      ctx2d.drawImage(
+        overlayImgEl,
+        overlayLayer.x,
+        overlayLayer.y,
+        overlayLayer.width,
+        overlayLayer.height
+      );
+    }
+
+    return canvas.toDataURL('image/png');
+  })()`)) as string;
+
+  const base64 = compositedDataUrl.replace(/^data:image\/png;base64,/, '');
+  fs.writeFileSync(outputPath, Buffer.from(base64, 'base64'));
+}
+
+function makeSvgFavicon(color: string, label: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" rx="16" fill="${color}"/><text x="32" y="42" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="32" font-weight="700" fill="#ffffff">${label}</text></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
+function makeSimpleTabHtml(title: string, accent: string, subtitle: string, iconLabel: string): string {
+  const favicon = makeSvgFavicon(accent, iconLabel);
+  return `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>${title}</title>
+<link rel="icon" href="${favicon}" />
+<style>
+  body { margin: 0; font-family: -apple-system, "Segoe UI Variable", sans-serif; color: #f5f5f7; background: #0f1117; padding: 56px; }
+  h1 { font-size: 36px; margin-bottom: 10px; color: ${accent}; }
+  p { color: rgba(245,245,247,0.72); font-size: 16px; }
+</style></head>
+<body><h1>${title}</h1><p>${subtitle}</p></body></html>`;
+}
+
+async function startSmokeFixtureServer(): Promise<{
+  baseUrl: string;
+  close: () => Promise<void>;
+}> {
+  const designFavicon = makeSvgFavicon('#0a84ff', 'A');
+  const designHtml = SAMPLE_WEB_PAGE_HTML.replace(
+    '</head>',
+    `<link rel="icon" href="${designFavicon}" /></head>`
+  );
+  const googleSquareSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" fill="#ffffff"/><text x="32" y="45" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="38" font-weight="700" fill="#4285f4">G</text></svg>`;
+  const googleFavicon = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(googleSquareSvg)}`;
+  const googleHtml = SAMPLE_WEB_PAGE_HTML.replace(
+    '<title>Design Journal — Spatial Interfaces</title>',
+    `<title>Google</title><link rel="icon" href="${googleFavicon}" />`
+  );
+  const pages = new Map<string, string>([
+    ['/design', designHtml],
+    ['/google', googleHtml],
+    [
+      '/linear',
+      makeSimpleTabHtml('Linear · Product Roadmap', '#5e6ad2', 'Cycle planning & Liquid UI issues', 'L')
+    ],
+    [
+      '/github',
+      makeSimpleTabHtml('GitHub — Aphrodite', '#24292f', 'Spatial browser compositor & capsules', 'G')
+    ],
+    [
+      '/apple',
+      makeSimpleTabHtml('Apple Design — Liquid Glass', '#30d158', 'Optical refraction and depth layers', 'D')
+    ],
+    [
+      '/nofavicon',
+      `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8" /><title>Notes — Clean Canvas</title>
+<style>
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: "Pretendard", "Segoe UI Variable", -apple-system, sans-serif;
+    color: #f5f5f7;
+    background:
+      radial-gradient(circle at 22% 18%, rgba(94, 92, 230, 0.22), transparent 46%),
+      radial-gradient(circle at 78% 76%, rgba(10, 132, 255, 0.18), transparent 48%),
+      linear-gradient(180deg, #101219 0%, #0b0d13 100%);
+    padding: 56px 72px;
+    line-height: 1.6;
+  }
+  .eyebrow {
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: rgba(245, 245, 247, 0.56);
+    margin-bottom: 12px;
+  }
+  h1 { font-size: 38px; font-weight: 700; letter-spacing: -0.025em; margin-bottom: 14px; }
+  p { color: rgba(245, 245, 247, 0.72); font-size: 16px; max-width: 620px; }
+</style></head>
+<body>
+  <div class="eyebrow">No Favicon Fixture · Localhost</div>
+  <h1>Plain monogram fallback renders cleanly on translucent glass.</h1>
+  <p>This page intentionally omits a favicon link tag so the resting vertical pill displays a transparent high-contrast monogram without a muddy nested box.</p>
+</body></html>`
+    ]
+  ]);
+
+  const server = http.createServer((req, res) => {
+    const reqPath = (req.url ?? '/').split('?')[0];
+    const body = pages.get(reqPath) ?? designHtml;
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(body);
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      })
+  };
+}
+
+async function captureSmokeScreenshots(
+  ctx: AppCoordinatorContext,
+  mainInst: BrowserInstance,
+  screenshotDir: string,
+  fixtureBaseUrl: string
+): Promise<void> {
+  fs.mkdirSync(screenshotDir, { recursive: true });
+
+  for (const tab of [...mainInst.tabManager.getTabs()]) {
+    await mainInst.tabManager.closeTab(tab.id);
+  }
+  ctx.setOverlayMode(mainInst, 'none');
+  mainInst.viewCoordinator.setDockHoverOpen(false);
+  mainInst.viewCoordinator.resetScrollPhase(ctx.stateStore.getSettings());
+
+  ctx.stateStore.updateSettings({
+    onboardingCompleted: true,
+    sidebarMode: 'expanded',
+    essentialsEnabled: true,
+    showEmptyClock: true,
+    clockFormat: '24h',
+    addressBarFormat: 'domain',
+    searchTooltipsEnabled: true,
+    commandDropdownDirection: 'down',
+    commandSuggestionOrder: 'autocomplete-first',
+    commandShowAutocomplete: true,
+    commandShowSites: true,
+    defaultZoomFactor: 1,
+    theme: {
+      ...DEFAULT_THEME,
+      colorScheme: 'dark',
+      material: 'acrylic',
+      glassOpacity: 0.78,
+      accentColor: '#0a84ff',
+      sidebarPosition: 'left',
+      uiDensity: 'compact',
+      borderRadius: 15,
+      padding: 6,
+      sidebarWidth: 236,
+      scrollTopBarMode: 'dynamic-pill'
+    }
+  });
+  ctx.syncAllWindowsAppearance();
+  ctx.broadcastAllInstances();
+
+  const win = mainInst.windowManager.win;
+  if (mainInst.windowManager.isFullscreen()) {
+    mainInst.windowManager.toggleFullscreen();
+  }
+  if (mainInst.windowManager.isMaximized()) {
+    mainInst.windowManager.toggleMaximize();
+  }
+  win.setContentSize(1360, 880);
+  win.center();
+  win.show();
+
+  const shellWc = win.webContents;
+  const ovWc = mainInst.viewCoordinator.overlayView.webContents;
+
+  await waitForCondition(
+    async () =>
+      Boolean(
+        mainInst.tabManager.getTabs().length === 0 &&
+          mainInst.overlayMode === 'none' &&
+          (await shellWc.executeJavaScript(
+            '(() => { const el = document.querySelector("[data-empty-clock]"); return Boolean(el && getComputedStyle(el).opacity === "1"); })()'
+          )) &&
+          (await ovWc.executeJavaScript(
+            '(() => { const shell = document.querySelector(".command-shell"); return Boolean(shell && getComputedStyle(shell).opacity === "0" && document.activeElement?.tagName === "INPUT"); })()'
+          ))
+      ),
+    2000
+  );
+
+  ovWc.focus();
+  await ovWc.insertText('네이버 날씨');
+
+  await waitForCondition(
+    async () =>
+      Boolean(
+        mainInst.overlayMode === 'command-new' &&
+          (await ovWc.executeJavaScript(`(() => {
+            const container = document.querySelector('[data-command-container]');
+            const input = document.querySelector('.command-input');
+            return Boolean(
+              container &&
+              getComputedStyle(container).opacity === '1' &&
+              input &&
+              input.value === '네이버 날씨'
+            );
+          })()`))
+      ),
+    2000
+  );
+  await waitForPaint(480);
+
+  // 1. Instant type-to-search triggered from 0-tab clock screen ('네이버 날씨' inside Zen command bar)
+  await captureCompositedWindowPng(
+    ctx,
+    mainInst,
+    join(screenshotDir, '01-zero-tab-instant-type-search.png')
+  );
+
+  ctx.setOverlayMode(mainInst, 'none');
+  await waitForPaint(240);
+
+  console.log(`[Smoke] Captured 1 QA screenshot into ${screenshotDir}`);
+}
+
 export async function runSmokeSuite(
   ctx: AppCoordinatorContext,
   mainInst: BrowserInstance
 ): Promise<void> {
-  // 0. Check First-Run Welcome Card when onboardingCompleted is false, then complete onboarding
-  ctx.stateStore.updateSettings({
-    onboardingCompleted: false,
-    theme: {
-      ...ctx.stateStore.getSettings().theme,
-      chameleonEnabled: true,
-      background: {
-        ...ctx.stateStore.getSettings().theme.background,
-        type: 'aurora',
-        opacity: 0.65
+  const smokeEntryUptimeMs = Math.round(process.uptime() * 1000);
+  console.log(`[Smoke] Process uptime at smoke entry: ${smokeEntryUptimeMs}ms`);
+
+  const fixtureServer = await startSmokeFixtureServer();
+  const sampleDesignUrl = `${fixtureServer.baseUrl}/design`;
+
+  const shellWc = mainInst.windowManager.win.webContents;
+  const dockWc = mainInst.viewCoordinator.dockView.webContents;
+  const ovWc = mainInst.viewCoordinator.overlayView.webContents;
+  // Ensure the main window is shown & focused so CSS transitions and timers tick cleanly during smoke
+  if (!mainInst.windowManager.win.isVisible()) {
+    mainInst.windowManager.win.show();
+  }
+
+  // 0. Default startup with 0 tabs: acrylic + always-on expanded floating dock + dockNewTabPosition='top' + glassOpacity >= 0.78 + Zero-Tab Clock Canvas + portal roots + migration v6
+  const initialSettings = ctx.stateStore.getSettings();
+  const defaultsOk =
+    initialSettings.theme.material === 'acrylic' &&
+    initialSettings.sidebarMode === 'expanded' &&
+    initialSettings.theme.dockNewTabPosition === 'top' &&
+    initialSettings.theme.glassOpacity >= 0.78 &&
+    initialSettings.commandDropdownDirection === 'down' &&
+    initialSettings.commandSuggestionOrder === 'autocomplete-first';
+
+  // Verify no [aria-label="사이드바 전환"] button exists in shell/App.svelte
+  const noSidebarToggleBtnOk = Boolean(
+    await shellWc.executeJavaScript(
+      '!document.querySelector(\'[aria-label="사이드바 전환"]\')'
+    )
+  );
+
+  // Verify shell-root, dockView, and overlay-theme-root expose data-portal-root
+  const shellPortalOk = Boolean(
+    await shellWc.executeJavaScript(
+      'Boolean(document.querySelector(".shell-root[data-portal-root]"))'
+    )
+  );
+  const dockPortalOk = await waitForCondition(
+    async () =>
+      Boolean(
+        await dockWc.executeJavaScript(
+          'Boolean(document.querySelector(".overlay-theme-root[data-portal-root]"))'
+        )
+      ),
+    2000
+  );
+  const overlayPortalOk = Boolean(
+    await ovWc.executeJavaScript(
+      'Boolean(document.querySelector(".overlay-theme-root[data-portal-root]"))'
+    )
+  );
+  const portalRootsOk = shellPortalOk && dockPortalOk && overlayPortalOk;
+
+  // Verify LocalStateStore uiMigrationVersion: 6 one-time migration on a temp userData dir:
+  //   - sidebarMode migrates to 'expanded' & dockNewTabPosition defaults to 'top'
+  //   - legacy 'blur' -> 'acrylic' and 'always-pill' -> 'dynamic-pill'
+  //   - explicit valid user choices (mica/tabbed/solid, fixed, glassOpacity, dockNewTabPosition='bottom') are preserved
+  let migrationV6Ok = false;
+  let migrationDiag: Record<string, unknown> | null = null;
+  const origGetPath = app.getPath.bind(app);
+  const tempMigDir = fs.mkdtempSync(join(os.tmpdir(), 'aphrodite-mig-v6-'));
+  try {
+    const legacyPath = join(tempMigDir, 'settings.json');
+    fs.writeFileSync(
+      legacyPath,
+      JSON.stringify(
+        {
+          uiMigrationVersion: 4,
+          sidebarMode: 'compact',
+          theme: {
+            ...DEFAULT_THEME,
+            material: 'blur',
+            scrollTopBarMode: 'fixed',
+            glassOpacity: 0.62,
+            dockNewTabPosition: undefined
+          }
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    app.getPath = ((name: Parameters<typeof app.getPath>[0]) =>
+      name === 'userData' ? tempMigDir : origGetPath(name)) as typeof app.getPath;
+
+    const migratedStore = new LocalStateStore();
+    const migratedSettings = migratedStore.getSettings();
+    const persistedAfterMig = JSON.parse(fs.readFileSync(legacyPath, 'utf8')) as {
+      uiMigrationVersion?: number;
+      sidebarMode?: string;
+      theme?: {
+        material?: string;
+        scrollTopBarMode?: string;
+        glassOpacity?: number;
+        dockNewTabPosition?: string;
+      };
+    };
+    const firstPassOk =
+      migratedSettings.theme.material === 'acrylic' &&
+      migratedSettings.sidebarMode === 'expanded' &&
+      migratedSettings.theme.dockNewTabPosition === 'top' &&
+      migratedSettings.theme.scrollTopBarMode === 'fixed' &&
+      Math.abs(migratedSettings.theme.glassOpacity - 0.62) < 0.01 &&
+      persistedAfterMig.uiMigrationVersion === 6 &&
+      persistedAfterMig.theme?.material === 'acrylic' &&
+      persistedAfterMig.theme?.scrollTopBarMode === 'fixed' &&
+      persistedAfterMig.theme?.dockNewTabPosition === 'top' &&
+      persistedAfterMig.sidebarMode === 'expanded' &&
+      Math.abs((persistedAfterMig.theme?.glassOpacity ?? 0) - 0.62) < 0.01;
+
+    // Also verify v4 -> v6 preserves explicit valid user choices (mica, glassOpacity, dockNewTabPosition='bottom')
+    // while remapping legacy 'always-pill' -> 'dynamic-pill' and forcing sidebarMode='expanded'
+    fs.writeFileSync(
+      legacyPath,
+      JSON.stringify(
+        {
+          uiMigrationVersion: 4,
+          sidebarMode: 'mini',
+          theme: {
+            ...DEFAULT_THEME,
+            material: 'mica',
+            scrollTopBarMode: 'always-pill',
+            glassOpacity: 0.55,
+            dockNewTabPosition: 'bottom'
+          }
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    const preservedUserStore = new LocalStateStore();
+    const preservedUserSettings = preservedUserStore.getSettings();
+    const preserveExplicitPassOk =
+      preservedUserSettings.theme.material === 'mica' &&
+      preservedUserSettings.sidebarMode === 'expanded' &&
+      preservedUserSettings.theme.scrollTopBarMode === 'dynamic-pill' &&
+      preservedUserSettings.theme.dockNewTabPosition === 'bottom' &&
+      Math.abs(preservedUserSettings.theme.glassOpacity - 0.55) < 0.01;
+
+    preservedUserStore.updateSettings({
+      sidebarMode: 'compact',
+      theme: {
+        ...preservedUserSettings.theme,
+        material: 'tabbed',
+        glassOpacity: 0.55,
+        dockNewTabPosition: 'bottom'
       }
+    });
+    await preservedUserStore.flush();
+
+    const reloadedStore = new LocalStateStore();
+    const reloadedSettings = reloadedStore.getSettings();
+    const secondPassOk =
+      reloadedSettings.theme.material === 'tabbed' &&
+      reloadedSettings.sidebarMode === 'expanded' &&
+      reloadedSettings.theme.dockNewTabPosition === 'bottom' &&
+      Math.abs(reloadedSettings.theme.glassOpacity - 0.55) < 0.01;
+
+    migrationV6Ok = firstPassOk && preserveExplicitPassOk && secondPassOk;
+    if (!migrationV6Ok) {
+      migrationDiag = {
+        firstPassOk,
+        preserveExplicitPassOk,
+        secondPassOk,
+        persistedAfterMig,
+        preservedUserSettings,
+        reloadedSettings
+      };
     }
-  });
+  } finally {
+    app.getPath = origGetPath;
+    fs.rmSync(tempMigDir, { recursive: true, force: true });
+  }
+
+  const zeroTabClockOk = await waitForCondition(
+    async () =>
+      Boolean(
+        mainInst.tabManager.getTabs().length === 0 &&
+          (await shellWc.executeJavaScript(`(() => {
+            const clock = document.querySelector('[data-empty-clock]');
+            const hasClockTime = Boolean(document.querySelector('.clock-time'));
+            const noShortcutTiles =
+              document.querySelectorAll('.newtab-tile, .essential-tile, .shortcut-tile').length === 0;
+            const noDuplicateSearch =
+              document.querySelectorAll('.newtab-search-input, main input').length === 0;
+            const noLegacyBg = !document.querySelector('.background-stage');
+            return Boolean(clock && hasClockTime && noShortcutTiles && noDuplicateSearch && noLegacyBg);
+          })()`))
+      ),
+    2000
+  );
+
+  // Verify Zero-Tab clock is horizontally dead-center on window (<= 3px)
+  const clockCenterDiag = (await shellWc.executeJavaScript(`(() => {
+    const clockEl = document.querySelector('[data-empty-clock]');
+    const timeEl = document.querySelector('.clock-time');
+    if (!clockEl || !timeEl) return null;
+    const stageRect = clockEl.getBoundingClientRect();
+    const timeRect = timeEl.getBoundingClientRect();
+    const winW = window.innerWidth;
+    const stageDelta = Math.abs((stageRect.left + stageRect.width / 2) - winW / 2);
+    const timeDelta = Math.abs((timeRect.left + timeRect.width / 2) - winW / 2);
+    return { winW, stageDelta, timeDelta, opacity: getComputedStyle(clockEl).opacity };
+  })()`)) as { winW: number; stageDelta: number; timeDelta: number; opacity: string } | null;
+  const clockCenteredOk = Boolean(
+    clockCenterDiag && clockCenterDiag.stageDelta <= 3 && clockCenterDiag.timeDelta <= 3
+  );
+
+  // Verify clock becomes occluded (opacity === '0') when settings-modal is open
+  ctx.setOverlayMode(mainInst, 'settings-modal');
+  const clockOccludedWhenOpen = await waitForCondition(
+    async () =>
+      Boolean(
+        await shellWc.executeJavaScript(`(() => {
+          const el = document.querySelector('[data-empty-clock]');
+          return Boolean(el && getComputedStyle(el).opacity === '0');
+        })()`)
+      ),
+    1500
+  );
+  ctx.setOverlayMode(mainInst, 'none');
+  const clockVisibleWhenClosed = await waitForCondition(
+    async () =>
+      Boolean(
+        await shellWc.executeJavaScript(`(() => {
+          const el = document.querySelector('[data-empty-clock]');
+          return Boolean(el && getComputedStyle(el).opacity === '1');
+        })()`)
+      ),
+    1500
+  );
+  const clockAfterCloseDiag = (await shellWc.executeJavaScript(`(() => {
+    const el = document.querySelector('[data-empty-clock]');
+    return el ? { className: el.className, opacity: getComputedStyle(el).opacity, hidden: document.hidden, vis: document.visibilityState } : null;
+  })()`)) as { className: string; opacity: string; hidden: boolean; vis: string } | null;
+  const clockOccludedOnModalOk = clockOccludedWhenOpen && clockVisibleWhenClosed;
+
+  // Verify clockFormat live toggle (24h <-> 12h) on Zero-Tab Clock Canvas
+  const previousClockFormat = ctx.stateStore.getSettings().clockFormat;
+  const clock24hInitialOk = await waitForCondition(
+    async () =>
+      Boolean(
+        ctx.stateStore.getSettings().clockFormat === '24h' &&
+          (await shellWc.executeJavaScript(
+            'Boolean(document.querySelector(".clock-time") && !document.querySelector(".clock-period"))'
+          ))
+      ),
+    1500
+  );
+  await shellWc.executeJavaScript('window.aphrodite.updateSettings({ clockFormat: "12h" })');
+  const clock12hOk = await waitForCondition(
+    async () =>
+      Boolean(
+        ctx.stateStore.getSettings().clockFormat === '12h' &&
+          (await shellWc.executeJavaScript(
+            '(() => { const p = document.querySelector(".clock-period")?.textContent?.trim(); return p === "AM" || p === "PM"; })()'
+          ))
+      ),
+    1500
+  );
+  await shellWc.executeJavaScript(
+    `window.aphrodite.updateSettings({ clockFormat: ${JSON.stringify(previousClockFormat)} })`
+  );
+  const clockRestoredOk = await waitForCondition(
+    async () =>
+      Boolean(
+        ctx.stateStore.getSettings().clockFormat === previousClockFormat &&
+          (await shellWc.executeJavaScript('!document.querySelector(".clock-period")'))
+      ),
+    1500
+  );
+  const clockFormatOk = clock24hInitialOk && clock12hOk && clockRestoredOk;
+
+  // Complete onboarding so subsequent checks run in normal state
+  ctx.stateStore.updateSettings({ onboardingCompleted: true });
   ctx.broadcastAllInstances();
 
-  let welcomeOk = false;
-  for (let i = 0; i < 40; i += 1) {
-    welcomeOk = Boolean(
-      await mainInst.windowManager.win.webContents.executeJavaScript(
-        'Boolean(document.querySelector(".welcome-card") && document.querySelector(".welcome-start"))'
+  // 0b. Verify snapshot.isWindowFocused boolean & unfocused dark charcoal fallback on .shell-root
+  const windowFocusedDiag = (await shellWc.executeJavaScript(`(async () => {
+    const snap = await window.aphrodite.getSnapshot();
+    const hasFocusedBool = typeof snap?.isWindowFocused === 'boolean';
+    const root = document.querySelector('.shell-root');
+    if (!root) return { hasFocusedBool, bg: '', ok: false };
+    const prev = root.getAttribute('data-window-focused');
+    root.setAttribute('data-window-focused', 'false');
+    await new Promise((r) => setTimeout(r, 240));
+    const bg = getComputedStyle(root).backgroundColor;
+    const m = bg.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
+    const r = m ? Number(m[1]) : 999;
+    const g = m ? Number(m[2]) : 999;
+    const b = m ? Number(m[3]) : 999;
+    const a = m ? (m[4] !== undefined ? Number(m[4]) : 1) : 0;
+    if (prev !== null) root.setAttribute('data-window-focused', prev);
+    else root.removeAttribute('data-window-focused');
+    return {
+      hasFocusedBool,
+      isWindowFocused: snap?.isWindowFocused,
+      bg,
+      r, g, b, a,
+      ok: hasFocusedBool && a >= 0.95 && r <= 25 && g <= 25 && b <= 25
+    };
+  })()`)) as {
+    hasFocusedBool: boolean;
+    isWindowFocused?: boolean;
+    bg: string;
+    r?: number;
+    g?: number;
+    b?: number;
+    a?: number;
+    ok: boolean;
+  };
+  const unfocusedFallbackOk = Boolean(windowFocusedDiag.ok);
+
+  // 0c. Zero-tab & Zero-shell-rail guard: shell has NO left sidebar rail; dockView renders unified 56x56px .dock-capsule containing 48x48px [data-dock-plus]
+  const prevEssentialsForZeroTab = ctx.stateStore.getSettings().essentialsEnabled;
+  ctx.stateStore.updateSettings({ essentialsEnabled: false });
+  ctx.broadcastAllInstances();
+  const zeroTabDomDiag = await (async () => {
+    await waitForCondition(
+      async () =>
+        Boolean(
+          await dockWc.executeJavaScript(
+            'Boolean(document.querySelector(".dock-capsule") && document.querySelector(".dock-capsule [data-dock-plus]") && document.querySelectorAll("[data-dock-item]").length === 0)'
+          )
+        ),
+      1500
+    );
+    const shellHasLegacyRail = Boolean(
+      await shellWc.executeJavaScript(
+        'Boolean(document.querySelector(".sidebar, .mini-rail, .pinned-capsule-rail, .mini-unified-pill, .mini-plus-orb"))'
       )
     );
-    if (welcomeOk) break;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-
-  await mainInst.windowManager.win.webContents.executeJavaScript(
-    'document.querySelector(".welcome-start")?.click()'
-  );
-  for (let i = 0; i < 30; i += 1) {
-    if (ctx.stateStore.getSettings().onboardingCompleted) break;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-
-  // 1. Exercise Win32 backdrop & Overlay theme attribute sync
-  mainInst.windowManager.applyBackdrop('mica', true, true);
-  mainInst.windowManager.applyBackdrop('pure', false, true);
-  mainInst.windowManager.applyBackdrop('acrylic', false, true);
+    const dockDiag = (await dockWc.executeJavaScript(`(() => {
+      const capsule = document.querySelector('.dock-capsule');
+      const plusEl = document.querySelector('[data-dock-plus]');
+      const capsuleRect = capsule?.getBoundingClientRect();
+      const plusRect = plusEl?.getBoundingClientRect();
+      return {
+        hasCapsule: Boolean(capsule),
+        hasPlus: Boolean(plusEl),
+        plusInsideCapsule: Boolean(plusEl?.closest('.dock-capsule')),
+        dividerCount: capsule?.querySelectorAll('.dock-divider').length ?? 0,
+        capsuleWidth: capsuleRect ? Number(capsuleRect.width.toFixed(1)) : 0,
+        capsuleHeight: capsuleRect ? Number(capsuleRect.height.toFixed(1)) : 0,
+        plusWidth: plusRect ? Number(plusRect.width.toFixed(1)) : 0,
+        plusHeight: plusRect ? Number(plusRect.height.toFixed(1)) : 0
+      };
+    })()`)) as {
+      hasCapsule: boolean;
+      hasPlus: boolean;
+      plusInsideCapsule: boolean;
+      dividerCount: number;
+      capsuleWidth: number;
+      capsuleHeight: number;
+      plusWidth: number;
+      plusHeight: number;
+    };
+    return { shellHasLegacyRail, ...dockDiag };
+  })();
+  ctx.stateStore.updateSettings({ essentialsEnabled: prevEssentialsForZeroTab });
   ctx.broadcastAllInstances();
-  await new Promise((r) => setTimeout(r, 120));
+  const zeroTabGuardOk =
+    !zeroTabDomDiag.shellHasLegacyRail &&
+    zeroTabDomDiag.hasCapsule &&
+    zeroTabDomDiag.hasPlus &&
+    zeroTabDomDiag.plusInsideCapsule &&
+    zeroTabDomDiag.dividerCount === 0 &&
+    Math.abs(zeroTabDomDiag.capsuleWidth - 56) <= 1.5 &&
+    Math.abs(zeroTabDomDiag.capsuleHeight - 56) <= 2.5 &&
+    Math.abs(zeroTabDomDiag.plusWidth - 48) <= 1.5 &&
+    Math.abs(zeroTabDomDiag.plusHeight - 48) <= 1.5;
+
+  // 0d. Zero-tab visible dark recessed Safari Smart Search Field (border-radius: 10px, max-width: 296px, Ctrl+T badge)
+  const zeroTabSafariDiag = (await shellWc.executeJavaScript(`(() => {
+    const outer = document.querySelector('.address-capsule');
+    const trigger = outer?.querySelector('[data-address-capsule]');
+    const kbd = outer?.querySelector('.capsule-shortcut');
+    if (!outer || !trigger) return { ok: false, hasOuter: Boolean(outer), hasTrigger: Boolean(trigger) };
+    const outerCs = getComputedStyle(outer);
+    const outerRect = outer.getBoundingClientRect();
+    const parseAlpha = (c) => {
+      const m = c.match(/rgba?\\(\\s*\\d+,\\s*\\d+,\\s*\\d+(?:,\\s*([\\d.]+))?\\s*\\)/);
+      if (!m) return 0;
+      return m[1] !== undefined ? Number(m[1]) : 1;
+    };
+    const alpha = parseAlpha(outerCs.backgroundColor);
+    const outerRadius = parseFloat(outerCs.borderTopLeftRadius) || 0;
+    const shortcutText = kbd?.textContent?.trim() ?? '';
+    const isSafariRadius = Math.abs(outerRadius - 10) <= 1;
+    return {
+      ok: isSafariRadius && outerRect.width <= 297 && alpha >= 0.5 && shortcutText === 'Ctrl+T',
+      bg: outerCs.backgroundColor,
+      alpha,
+      width: Number(outerRect.width.toFixed(1)),
+      outerBorderRadius: outerCs.borderTopLeftRadius,
+      shortcutText
+    };
+  })()`)) as {
+    ok: boolean;
+    bg?: string;
+    alpha?: number;
+    width?: number;
+    outerBorderRadius?: string;
+    shortcutText?: string;
+  };
+  const zeroTabSafariTopBarOk = Boolean(zeroTabSafariDiag.ok);
+
+  // 0e. Instant Type-to-Search on 0-Tab Empty Screen (standby catcher + real ovWc.insertText Korean IME input)
+  for (const tab of [...mainInst.tabManager.getTabs()]) {
+    await mainInst.tabManager.closeTab(tab.id);
+  }
+  ctx.setOverlayMode(mainInst, 'none');
+  mainInst.viewCoordinator.focusOverlay();
+
+  let zeroTabStandbyDiag: Record<string, unknown> | null = null;
+  const zeroTabStandbyReadyOk = await waitForCondition(async () => {
+    const ovBounds = mainInst.viewCoordinator.overlayView.getBounds();
+    const [winW, winH] = mainInst.windowManager.win.getContentSize();
+    const expectedX = Math.max(0, winW - 2);
+    const expectedY = Math.max(0, winH - 2);
+    const clockVisible = Boolean(
+      await shellWc.executeJavaScript(
+        '(() => { const el = document.querySelector("[data-empty-clock]"); return Boolean(el && getComputedStyle(el).opacity === "1"); })()'
+      )
+    );
+    const ovStandby = (await ovWc.executeJavaScript(`(() => {
+      const shell = document.querySelector('.command-shell');
+      const container = document.querySelector('[data-command-container]');
+      const input = document.querySelector('.command-input');
+      return {
+        hasShell: Boolean(shell),
+        shellOpacity: shell ? getComputedStyle(shell).opacity : null,
+        hasContainer: Boolean(container),
+        activeTag: document.activeElement?.tagName ?? null,
+        inputValue: input ? input.value : null
+      };
+    })()`)) as {
+      hasShell: boolean;
+      shellOpacity: string | null;
+      hasContainer: boolean;
+      activeTag: string | null;
+      inputValue: string | null;
+    };
+    zeroTabStandbyDiag = {
+      tabCount: mainInst.tabManager.getTabs().length,
+      overlayMode: mainInst.overlayMode,
+      winW,
+      winH,
+      expectedX,
+      expectedY,
+      ovBounds,
+      clockVisible,
+      ovStandby
+    };
+    return (
+      mainInst.tabManager.getTabs().length === 0 &&
+      mainInst.overlayMode === 'none' &&
+      ovBounds.x === expectedX &&
+      ovBounds.y === expectedY &&
+      ovBounds.width === 2 &&
+      ovBounds.height === 2 &&
+      clockVisible &&
+      ovStandby.hasShell &&
+      ovStandby.shellOpacity === '0' &&
+      !ovStandby.hasContainer &&
+      ovStandby.activeTag === 'INPUT'
+    );
+  }, 2000);
+
+  ovWc.focus();
+  await ovWc.insertText('네이버 날씨');
+
+  let zeroTabInstantTriggeredDiag: Record<string, unknown> | null = null;
+  const zeroTabInstantTriggeredOk = await waitForCondition(async () => {
+    const ovState = (await ovWc.executeJavaScript(`(() => {
+      const container = document.querySelector('[data-command-container]');
+      const input = document.querySelector('.command-input');
+      return {
+        hasContainer: Boolean(container),
+        containerOpacity: container ? getComputedStyle(container).opacity : null,
+        inputValue: input ? input.value : null
+      };
+    })()`)) as {
+      hasContainer: boolean;
+      containerOpacity: string | null;
+      inputValue: string | null;
+    };
+    zeroTabInstantTriggeredDiag = {
+      overlayMode: mainInst.overlayMode,
+      ovState
+    };
+    return (
+      mainInst.overlayMode === 'command-new' &&
+      ovState.hasContainer &&
+      ovState.containerOpacity !== '0' &&
+      ovState.inputValue === '네이버 날씨'
+    );
+  }, 2000);
+
+  ctx.setOverlayMode(mainInst, 'none');
+
+  let zeroTabStandbyResetDiag: Record<string, unknown> | null = null;
+  const zeroTabStandbyResetOk = await waitForCondition(async () => {
+    const ovState = (await ovWc.executeJavaScript(`(() => {
+      const shell = document.querySelector('.command-shell');
+      const container = document.querySelector('[data-command-container]');
+      const input = document.querySelector('.command-input');
+      return {
+        hasShell: Boolean(shell),
+        shellOpacity: shell ? getComputedStyle(shell).opacity : null,
+        hasContainer: Boolean(container),
+        inputValue: input ? input.value : null,
+        activeTag: document.activeElement?.tagName ?? null
+      };
+    })()`)) as {
+      hasShell: boolean;
+      shellOpacity: string | null;
+      hasContainer: boolean;
+      inputValue: string | null;
+      activeTag: string | null;
+    };
+    zeroTabStandbyResetDiag = {
+      overlayMode: mainInst.overlayMode,
+      ovState
+    };
+    return (
+      mainInst.overlayMode === 'none' &&
+      ovState.hasShell &&
+      ovState.shellOpacity === '0' &&
+      !ovState.hasContainer &&
+      ovState.inputValue === '' &&
+      ovState.activeTag === 'INPUT'
+    );
+  }, 2000);
+
+  // Verify opening a new tab from 0-tab screen syncs overlayView (tabs.length > 0) and focuses the new tab instead of overlayView
+  mainInst.windowManager.win.focus();
+  ovWc.focus();
+  await ovWc.insertText(sampleDesignUrl);
+  await waitForCondition(() => mainInst.overlayMode === 'command-new', 1500);
+  await ovWc.executeJavaScript(`(() => {
+    const form = document.querySelector('.command-capsule');
+    form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  })()`);
+
+  let zeroTabOpenTabSyncFocusDiag: Record<string, unknown> | null = null;
+  const zeroTabOpenTabSyncFocusOk = await waitForCondition(async () => {
+    const tabs = mainInst.tabManager.getTabs();
+    const active = mainInst.tabManager.getActiveTab();
+    const ovBounds = mainInst.viewCoordinator.overlayView.getBounds();
+    const ovSnapTabCount = (await ovWc.executeJavaScript(
+      '(async () => (await window.aphrodite.getSnapshot())?.tabs?.length ?? -1)()'
+    )) as number;
+    const ovHasStandbyCatcher = Boolean(
+      await ovWc.executeJavaScript(
+        'Boolean(document.querySelector(".command-shell.standby-catcher, [data-command-container]"))'
+      )
+    );
+    const ovFocused = ovWc.isFocused();
+    const tabFocused = Boolean(
+      active?.view && !active.view.webContents.isDestroyed() && active.view.webContents.isFocused()
+    );
+    const winFocused = mainInst.windowManager.win.isFocused();
+    zeroTabOpenTabSyncFocusDiag = {
+      tabCount: tabs.length,
+      overlayMode: mainInst.overlayMode,
+      ovBounds,
+      ovSnapTabCount,
+      ovHasStandbyCatcher,
+      ovFocused,
+      tabFocused,
+      winFocused
+    };
+    return (
+      tabs.length > 0 &&
+      mainInst.overlayMode === 'none' &&
+      ovBounds.width === 0 &&
+      ovBounds.height === 0 &&
+      ovSnapTabCount > 0 &&
+      !ovHasStandbyCatcher &&
+      !ovFocused &&
+      (!winFocused || tabFocused)
+    );
+  }, 2500);
+
+  for (const tab of [...mainInst.tabManager.getTabs()]) {
+    await mainInst.tabManager.closeTab(tab.id);
+  }
+  ctx.setOverlayMode(mainInst, 'none');
+
+  const zeroTabInstantTypeSearchOk =
+    zeroTabStandbyReadyOk &&
+    zeroTabInstantTriggeredOk &&
+    zeroTabStandbyResetOk &&
+    zeroTabOpenTabSyncFocusOk;
+
+  // 1. Win32 backdrop & Overlay theme attribute sync
+  mainInst.windowManager.applyBackdrop('mica', true, true);
+  mainInst.windowManager.applyBackdrop('tabbed', true, true);
+  mainInst.windowManager.applyBackdrop('solid', false, true);
+  mainInst.windowManager.applyBackdrop('acrylic', true, true);
+  ctx.broadcastAllInstances();
+  await waitForPaint(120);
 
   const overlayAttrsOk = Boolean(
-    await mainInst.viewCoordinator.overlayView.webContents.executeJavaScript(
-      '(() => { const el = document.querySelector(".overlay-theme-root"); return Boolean(el && el.getAttribute("data-solid") === "false" && el.getAttribute("data-pure") === "false"); })()'
+    await ovWc.executeJavaScript(
+      '(() => { const el = document.querySelector(".overlay-theme-root"); return Boolean(el && el.getAttribute("data-theme") === "dark-vibrancy" && el.getAttribute("data-solid") === "false"); })()'
     )
   );
 
@@ -65,97 +1189,892 @@ export async function runSmokeSuite(
   const exitedFs = !mainInst.windowManager.isFullscreen();
   const fullscreenOk = enteredFs && exitedFs;
 
-  const createdTabId = await mainInst.tabManager.createTab('https://example.com/loading-probe', true);
+  // 1a. Create tab, verify z-order (activeTabView < dockView < overlayView), full-width webpage (stageLeft === pad) in ALL modes
+  const createdTabId = await mainInst.tabManager.createTab(sampleDesignUrl, true);
   const activeTab = mainInst.tabManager.getActiveTab();
+  const layoutPad = ctx.stateStore.getSettings().theme.padding;
   const tabAttached = Boolean(
     createdTabId &&
       mainInst.tabManager.getActiveTabId() === createdTabId &&
       activeTab?.view &&
-      mainInst.windowManager.win.contentView.children.length >= 2 &&
+      isViewZOrderValid(mainInst) &&
       activeTab.view.getBounds().width > 200 &&
       activeTab.view.getBounds().height > 200
   );
 
-  for (let i = 0; i < 400 && activeTab?.state.isLoading; i += 1) {
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  await new Promise((r) => setTimeout(r, 450));
-  const loadingMorphPromise = mainInst.windowManager.win.webContents.executeJavaScript(
-    `new Promise((resolve) => {
-      const deadline = performance.now() + 5000;
-      const observe = () => {
-        const ring = document.querySelector('.loading-ring.visible');
-        if (ring?.getAttribute('aria-valuenow') === '100' && document.querySelector('.reload-morph') && !document.querySelector('.loading-percent')) {
-          resolve(true);
-        } else if (performance.now() >= deadline) {
-          resolve(false);
-        } else {
-          setTimeout(observe, 10);
-        }
+  const compactTopBarY = 40 + layoutPad;
+  const comfortableTopBarY = 44 + layoutPad;
+  const getWinContentSize = () => mainInst.windowManager.win.getContentSize();
+  const getWinContentW = () => getWinContentSize()[0];
+
+  // Full-width webpage in expanded mode (zero left sidebar gutter: stageLeft === pad, stageW === winW - pad * 2)
+  const fullWidthExpandedOk = await waitForCondition(() => {
+    const b = activeTab?.view?.getBounds();
+    const [winW] = getWinContentSize();
+    return Boolean(
+      b &&
+        b.x === layoutPad &&
+        b.width === Math.max(0, winW - layoutPad * 2) &&
+        b.y === compactTopBarY
+    );
+  }, 1500);
+
+  // Active web tab Safari 336px dark recessed address bar check (borderRadius: 10px, transparent ShieldCheck bg)
+  let activeSafariDiag: {
+    ok: boolean;
+    outerWidth?: number;
+    outerRadius?: number;
+    shieldBg?: string;
+    hasShield?: boolean;
+    hasStar?: boolean;
+    hasReload?: boolean;
+    strayTopLeftReload?: boolean;
+    hasIcon?: boolean;
+    hasLabel?: boolean;
+    triggerCenterDelta?: number;
+  } = { ok: false };
+  const activeSafariPillOk = await waitForCondition(async () => {
+    activeSafariDiag = (await shellWc.executeJavaScript(`(() => {
+      const outer = document.querySelector('.address-capsule');
+      const leftSlot = outer?.querySelector('.capsule-slot.left');
+      const rightSlot = outer?.querySelector('.capsule-slot.right');
+      const trigger = outer?.querySelector('[data-address-capsule]');
+      const shieldBtn = leftSlot?.querySelector('button[aria-label*="광고 차단"]');
+      const starBtn = rightSlot?.querySelector('button[aria-label*="북마크"]');
+      const reloadBtn = rightSlot?.querySelector('button[aria-label*="새로고침"], button[aria-label*="로딩"]');
+      const strayTopLeftReload = Boolean(
+        document.querySelector('.top-left button[aria-label*="새로고침"], .top-left button[aria-label*="로딩"]')
+      );
+      if (!outer || !trigger || !shieldBtn) {
+        return { ok: false, hasOuter: Boolean(outer), hasTrigger: Boolean(trigger), hasShield: Boolean(shieldBtn) };
+      }
+      const outerCs = getComputedStyle(outer);
+      const outerRadius = parseFloat(outerCs.borderTopLeftRadius) || 0;
+      const outerRect = outer.getBoundingClientRect();
+      const triggerRect = trigger.getBoundingClientRect();
+      const shieldBg = getComputedStyle(shieldBtn).backgroundColor;
+      const triggerCenterDelta = Math.abs((triggerRect.left + triggerRect.width / 2) - (outerRect.left + outerRect.width / 2));
+      const hasIcon = Boolean(trigger.querySelector('.capsule-icon svg'));
+      const hasLabel = Boolean(trigger.querySelector('.capsule-label')?.textContent?.trim());
+      return {
+        ok:
+          Math.abs(outerRadius - 10) <= 1 &&
+          outerRect.width <= 337 &&
+          shieldBg === 'rgba(0, 0, 0, 0)' &&
+          Boolean(shieldBtn) &&
+          Boolean(starBtn) &&
+          Boolean(reloadBtn) &&
+          !strayTopLeftReload &&
+          hasIcon &&
+          hasLabel &&
+          triggerCenterDelta <= 2,
+        outerWidth: Number(outerRect.width.toFixed(1)),
+        outerRadius,
+        shieldBg,
+        hasShield: Boolean(shieldBtn),
+        hasStar: Boolean(starBtn),
+        hasReload: Boolean(reloadBtn),
+        strayTopLeftReload,
+        hasIcon,
+        hasLabel,
+        triggerCenterDelta: Number(triggerCenterDelta.toFixed(2))
       };
-      observe();
-      document.querySelector('.reload-button')?.click();
-    })`
-  ) as Promise<boolean>;
-  for (let i = 0; i < 200; i += 1) {
-    if (!activeTab?.state.isLoading && activeTab?.state.loadingProgress === 1) break;
+    })()`)) as typeof activeSafariDiag;
+    return Boolean(activeSafariDiag.ok);
+  }, 1500);
+
+  // Dedicated dockView tight bounding box in visible 'expanded' mode (width <= 80, x <= 24, vertically centered)
+  let dockExpandedBoundsDiag: Record<string, unknown> | null = null;
+  const dockExpandedBoundsOk = await waitForCondition(() => {
+    const db = mainInst.viewCoordinator.dockView.getBounds();
+    const [, winH] = getWinContentSize();
+    const centerDelta = Math.abs(db.y + db.height / 2 - winH / 2);
+    dockExpandedBoundsDiag = { db, winH, centerDelta };
+    return db.width > 0 && db.width <= 80 && db.x <= 24 && centerDelta <= 2;
+  }, 1500);
+
+  // Full-width webpage in 'right' sidebarPosition & 'compact' mode & 'comfortable' density
+  await shellWc.executeJavaScript('window.aphrodite.updateTheme({ sidebarPosition: "right" })');
+  const rightSidebarOk = await waitForCondition(() => {
+    const bounds = activeTab?.view?.getBounds();
+    const db = mainInst.viewCoordinator.dockView.getBounds();
+    const [winW] = getWinContentSize();
+    return Boolean(
+      bounds &&
+        bounds.x === layoutPad &&
+        bounds.width === Math.max(0, winW - layoutPad * 2) &&
+        db.x >= winW - layoutPad - 84
+    );
+  }, 1500);
+  await shellWc.executeJavaScript('window.aphrodite.updateTheme({ sidebarPosition: "left" })');
+  const leftSidebarRestoredOk = await waitForCondition(() => {
+    const bounds = activeTab?.view?.getBounds();
+    const db = mainInst.viewCoordinator.dockView.getBounds();
+    return Boolean(bounds && bounds.x === layoutPad && db.x === layoutPad + 6);
+  }, 1500);
+  const sidebarPositionOk = rightSidebarOk && leftSidebarRestoredOk;
+
+  const compactDensityInitialOk = await waitForCondition(async () => {
+    const density = await shellWc.executeJavaScript(
+      'document.querySelector(".shell-root")?.getAttribute("data-density")'
+    );
+    const bounds = activeTab?.view?.getBounds();
+    return density === 'compact' && bounds?.x === layoutPad && bounds?.y === compactTopBarY;
+  });
+  await shellWc.executeJavaScript('window.aphrodite.updateTheme({ uiDensity: "comfortable" })');
+  const comfortableDensityOk = await waitForCondition(async () => {
+    const density = await shellWc.executeJavaScript(
+      'document.querySelector(".shell-root")?.getAttribute("data-density")'
+    );
+    const bounds = activeTab?.view?.getBounds();
+    return density === 'comfortable' && bounds?.x === layoutPad && bounds?.y === comfortableTopBarY;
+  });
+  await shellWc.executeJavaScript('window.aphrodite.updateTheme({ uiDensity: "compact" })');
+  const compactDensityRestoredOk = await waitForCondition(async () => {
+    const density = await shellWc.executeJavaScript(
+      'document.querySelector(".shell-root")?.getAttribute("data-density")'
+    );
+    const bounds = activeTab?.view?.getBounds();
+    return density === 'compact' && bounds?.x === layoutPad && bounds?.y === compactTopBarY;
+  });
+  const uiDensityOk = compactDensityInitialOk && comfortableDensityOk && compactDensityRestoredOk;
+
+  // Loading lifecycle check on a real navigation
+  for (let i = 0; i < 160 && activeTab?.state.isLoading; i += 1) {
     await new Promise((r) => setTimeout(r, 25));
   }
   const loadingLifecycleOk = Boolean(
-    activeTab && !activeTab.state.isLoading && activeTab.state.loadingProgress === 1
+    activeTab && !activeTab.state.isLoading && activeTab.state.loadingProgress >= 1
   );
-  const loadingMorphOk = await loadingMorphPromise;
-  let loadingResetOk = false;
-  for (let i = 0; i < 80; i += 1) {
-    loadingResetOk = Boolean(
-      await mainInst.windowManager.win.webContents.executeJavaScript(
-        'Boolean(!document.querySelector(".loading-ring.visible") && document.querySelector(".reload-icon.visible"))'
-      )
+
+  // 1b. Zero-seizure scroll hysteresis (real DOM scroll in activeTabView):
+  //     scrollY > 64 -> 'hover-lip', mid-page upward tick -> stays 'hover-lip', scrollY <= 8 (after 320ms cooldown) -> 'expanded'
+  const activeTabWc = activeTab?.view?.webContents;
+  let scrollHysteresisDiag: Record<string, unknown> | null = null;
+  const scrollHysteresisOk = await (async () => {
+    if (!activeTabWc) return false;
+    await waitForPaint(360);
+    await activeTabWc.executeJavaScript('window.scrollTo(0, 220)');
+    const collapsedOnDown = await waitForCondition(
+      () =>
+        mainInst.viewCoordinator.getTopBarScrollPhase() === 'hover-lip' &&
+        activeTab?.view?.getBounds().y === layoutPad,
+      1500
     );
-    if (loadingResetOk && activeTab && !activeTab.state.isLoading) break;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  loadingResetOk = loadingResetOk && Boolean(activeTab && !activeTab.state.isLoading);
 
-  const previousSidebarWidth = ctx.stateStore.getSettings().theme.sidebarWidth;
-  const previewSidebarWidth = Math.min(340, Math.max(188, previousSidebarWidth + 32));
-  const boundsBeforePreview = activeTab?.view?.getBounds();
-  await mainInst.windowManager.win.webContents.executeJavaScript(
-    `window.aphrodite.previewSidebarWidth(${previewSidebarWidth})`
-  );
-  const boundsDuringPreview = activeTab?.view?.getBounds();
-  const expectedPreviewX = previewSidebarWidth + ctx.stateStore.getSettings().theme.padding;
-  const sidebarPreviewOk = Boolean(
-    boundsBeforePreview &&
-      boundsDuringPreview &&
-      boundsDuringPreview.x === expectedPreviewX &&
-      boundsDuringPreview.width === boundsBeforePreview.width + boundsBeforePreview.x - expectedPreviewX &&
-      ctx.stateStore.getSettings().theme.sidebarWidth === previousSidebarWidth
-  );
-  await mainInst.windowManager.win.webContents.executeJavaScript(
-    `window.aphrodite.previewSidebarWidth(${previousSidebarWidth})`
-  );
-  if (!loadingLifecycleOk || !loadingMorphOk || !loadingResetOk || !sidebarPreviewOk) {
-    const loadingDom = await mainInst.windowManager.win.webContents.executeJavaScript(`(() => ({
-      ring: document.querySelector('.loading-ring')?.outerHTML,
-      reload: document.querySelector('.reload-icon')?.outerHTML
-    }))()`);
-    console.error('[Smoke] Navigation and sidebar details:', {
-      loadingLifecycleOk,
-      loadingMorphOk,
-      loadingResetOk,
-      sidebarPreviewOk,
-      loadingDom,
-      loadingState: activeTab?.state,
-      boundsBeforePreview,
-      boundsDuringPreview,
-      expectedPreviewX,
-      previousSidebarWidth
-    });
-  }
+    // Wait past 320ms cooldown, then do a mid-page upward scroll tick (220 -> 120, still > 8): must NOT re-expand!
+    await waitForPaint(380);
+    await activeTabWc.executeJavaScript('window.scrollTo(0, 120)');
+    await waitForPaint(220);
+    const stayedCollapsedOnMidUp =
+      mainInst.viewCoordinator.getTopBarScrollPhase() === 'hover-lip' &&
+      activeTab?.view?.getBounds().y === layoutPad;
 
-  // 1b. Zen-style tab utilities: duplicate, reopen closed, Shift shortcuts,
-  // and per-origin zoom persistence.
+    // Wait past 320ms cooldown, then return to scrollY <= 8: must restore 'expanded' after 180ms tabY glide
+    await waitForPaint(380);
+    await activeTabWc.executeJavaScript('window.scrollTo(0, 0)');
+    const restoredAtTop = await waitForCondition(
+      async () =>
+        mainInst.viewCoordinator.getTopBarScrollPhase() === 'expanded' &&
+        activeTab?.view?.getBounds().y === compactTopBarY &&
+        Boolean(
+          await shellWc.executeJavaScript(
+            'Boolean(document.querySelector(".top-bar") && !document.querySelector(".top-bar.collapsed"))'
+          )
+        ),
+      1500
+    );
+
+    scrollHysteresisDiag = {
+      collapsedOnDown,
+      stayedCollapsedOnMidUp,
+      restoredAtTop,
+      phaseAfter: mainInst.viewCoordinator.getTopBarScrollPhase(),
+      tabYAfter: activeTab?.view?.getBounds().y
+    };
+    return collapsedOnDown && stayedCollapsedOnMidUp && restoredAtTop;
+  })();
+
+  // 1c. 480x24px top hover zone ([data-top-notch-trigger]) -> Caelestia concave-fillet notch
+  //     with full-width overlayView (x === 0, width === winW) + zero horizontal jump into settings-modal
+  //     + always-on dockView (no compact 20px hotzone) + blur auto-dismiss of floating-topbar & dockHoverOpen
+  mainInst.viewCoordinator.setScrollCollapsed(true, ctx.stateStore.getSettings());
+  ctx.broadcastToInstance(mainInst);
+
+  let topNotchTriggerDiag: Record<string, unknown> | null = null;
+  const topNotchTriggerOk = await waitForCondition(async () => {
+    const ovBounds = mainInst.viewCoordinator.overlayView.getBounds();
+    const winW = getWinContentW();
+    const expectedW = Math.min(winW - 16, 480);
+    const centerDelta = Math.abs(ovBounds.x + ovBounds.width / 2 - winW / 2);
+    const triggerDom = Boolean(
+      await ovWc.executeJavaScript('Boolean(document.querySelector("[data-top-notch-trigger]"))')
+    );
+    topNotchTriggerDiag = { ovBounds, expectedW, centerDelta, triggerDom };
+    return (
+      mainInst.viewCoordinator.getTopBarScrollPhase() === 'hover-lip' &&
+      ovBounds.y === 0 &&
+      ovBounds.height === 24 &&
+      ovBounds.width === expectedW &&
+      centerDelta <= 2 &&
+      triggerDom
+    );
+  }, 1500);
+
+  // Verify setSidebarMode('compact') keeps always-on 'expanded' dock (no compact 20px hotzone)
+  await shellWc.executeJavaScript('window.aphrodite.setSidebarMode("compact")');
+  let alwaysOnDockDiag: Record<string, unknown> | null = null;
+  const alwaysOnDockWhileCollapsedOk = await waitForCondition(async () => {
+    const db = mainInst.viewCoordinator.dockView.getBounds();
+    const tb = activeTab?.view?.getBounds();
+    const [winW] = getWinContentSize();
+    const hasHotzone = Boolean(
+      await dockWc.executeJavaScript('Boolean(document.querySelector("[data-dock-hotzone]"))')
+    );
+    const hasCapsule = Boolean(
+      await dockWc.executeJavaScript('Boolean(document.querySelector(".dock-capsule"))')
+    );
+    alwaysOnDockDiag = {
+      sidebarMode: ctx.stateStore.getSettings().sidebarMode,
+      db,
+      tb,
+      winW,
+      hasHotzone,
+      hasCapsule
+    };
+    return (
+      ctx.stateStore.getSettings().sidebarMode === 'expanded' &&
+      !hasHotzone &&
+      hasCapsule &&
+      db.width === 76 &&
+      tb?.x === layoutPad &&
+      tb?.width === Math.max(0, winW - layoutPad * 2) &&
+      tb?.y === layoutPad
+    );
+  }, 1500);
+
+  // Hover [data-top-notch-trigger] -> opens Caelestia concave-fillet notch (floating-topbar, x === 0, width === winW, height === 68)
+  await ovWc.executeJavaScript(`(() => {
+    const trigger = document.querySelector('[data-top-notch-trigger]');
+    trigger?.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, cancelable: true }));
+  })()`);
+  let caelestiaNotchDiag: Record<string, unknown> | null = null;
+  const caelestiaNotchOk = await waitForCondition(async () => {
+    const ovBounds = mainInst.viewCoordinator.overlayView.getBounds();
+    const winW = getWinContentW();
+    const domDiag = (await ovWc.executeJavaScript(`(() => {
+      const notch = document.querySelector('.caelestia-notch');
+      const leftFillet = notch?.querySelector('svg.notch-fillet.left path');
+      const rightFillet = notch?.querySelector('svg.notch-fillet.right path');
+      const urlPill = notch?.querySelector('.notch-url-pill');
+      const shieldBtn = notch?.querySelector('button[aria-label*="광고 차단"]');
+      if (!notch || !leftFillet || !rightFillet || !urlPill || !shieldBtn) {
+        return {
+          ok: false,
+          hasNotch: Boolean(notch),
+          hasLeftFillet: Boolean(leftFillet),
+          hasRightFillet: Boolean(rightFillet),
+          hasUrlPill: Boolean(urlPill),
+          hasShield: Boolean(shieldBtn)
+        };
+      }
+      const r = notch.getBoundingClientRect();
+      return {
+        ok: r.height >= 40 && r.height <= 52 && r.width <= 540,
+        width: Number(r.width.toFixed(1)),
+        height: Number(r.height.toFixed(1)),
+        hasLeftFillet: true,
+        hasRightFillet: true
+      };
+    })()`)) as { ok: boolean };
+    caelestiaNotchDiag = { ovBounds, winW, ...domDiag };
+    return (
+      mainInst.overlayMode === 'floating-topbar' &&
+      ovBounds.x === 0 &&
+      ovBounds.y === 0 &&
+      ovBounds.width === winW &&
+      ovBounds.height === 68 &&
+      domDiag.ok
+    );
+  }, 1500);
+
+  // Transition directly from floating-topbar -> settings-modal: overlayBounds.x === 0 && width === winW (zero horizontal jump)
+  await ovWc.executeJavaScript(`(() => {
+    const btn = document.querySelector('.caelestia-notch button[aria-label="설정"]');
+    btn?.click();
+  })()`);
+  let notchToSettingsDiag: Record<string, unknown> | null = null;
+  const notchToSettingsZeroJumpOk = await waitForCondition(async () => {
+    const ovBounds = mainInst.viewCoordinator.overlayView.getBounds();
+    const [winW, winH] = getWinContentSize();
+    const hasModal = Boolean(
+      await ovWc.executeJavaScript('Boolean(document.querySelector(".settings-modal"))')
+    );
+    notchToSettingsDiag = { overlayMode: mainInst.overlayMode, ovBounds, winW, winH, hasModal };
+    return (
+      mainInst.overlayMode === 'settings-modal' &&
+      ovBounds.x === 0 &&
+      ovBounds.y === 0 &&
+      ovBounds.width === winW &&
+      ovBounds.height === winH &&
+      hasModal
+    );
+  }, 1500);
+
+  // Return to floating-topbar and verify blur auto-dismisses floating-topbar & dockHoverOpen
+  ctx.setOverlayMode(mainInst, 'floating-topbar');
+  await waitForCondition(() => mainInst.overlayMode === 'floating-topbar', 1000);
+  mainInst.viewCoordinator.setDockHoverOpen(true);
+  await waitForCondition(() => mainInst.viewCoordinator.dockView.getBounds().width === 336, 1000);
+
+  mainInst.windowManager.win.emit('blur');
+  await waitForPaint(320);
+  let blurDismissDiag: Record<string, unknown> | null = null;
+  const blurAutoDismissOk = await waitForCondition(() => {
+    const ovBounds = mainInst.viewCoordinator.overlayView.getBounds();
+    const db = mainInst.viewCoordinator.dockView.getBounds();
+    blurDismissDiag = {
+      overlayMode: mainInst.overlayMode,
+      dockHoverOpen: mainInst.viewCoordinator.getDockHoverOpen(),
+      ovBounds,
+      db
+    };
+    return (
+      mainInst.overlayMode === 'none' &&
+      !mainInst.viewCoordinator.getDockHoverOpen() &&
+      ovBounds.height === 24 &&
+      db.width === 76
+    );
+  }, 1500);
+
+  // Restore focus state after synthetic blur check and restore expanded top bar
+  mainInst.windowManager.win.emit('focus');
+  mainInst.viewCoordinator.setScrollCollapsed(false, ctx.stateStore.getSettings());
+  ctx.broadcastToInstance(mainInst);
+  await waitForCondition(
+    () =>
+      mainInst.viewCoordinator.getTopBarScrollPhase() === 'expanded' &&
+      ctx.stateStore.getSettings().sidebarMode === 'expanded',
+    1500
+  );
+
+  const caelestiaScrollAndBlurOk =
+    scrollHysteresisOk &&
+    topNotchTriggerOk &&
+    alwaysOnDockWhileCollapsedOk &&
+    caelestiaNotchOk &&
+    notchToSettingsZeroJumpOk &&
+    blurAutoDismissOk;
+
+  // 1d. Option 3 icon-only 56px capsule in dockView:
+  //     0 text labels inside capsule, [data-dock-pill] neutral frosted sliding indicator, 46x46px + orb,
+  //     plain monogram fallback check, z-order persistence across tab switches, 2-step cycleSidebarMode
+  const secondSampleId = await mainInst.tabManager.createTab('about:blank', false);
+  mainInst.tabManager.switchTab(secondSampleId);
+  const zOrderAfterSwitch1 = isViewZOrderValid(mainInst);
+
+  // Verify plain monogram fallback (about:blank has no favicon image) is fully transparent inside dockView
+  const plainMonogramDiag = (await (async () => {
+    const ok = await waitForCondition(
+      async () =>
+        Boolean(
+          await dockWc.executeJavaScript(`(() => {
+            const fb = document.querySelector('.dock-capsule .fallback-badge.plain');
+            return Boolean(fb && getComputedStyle(fb).backgroundColor === 'rgba(0, 0, 0, 0)');
+          })()`)
+        ),
+      1500
+    );
+    const snap = (await dockWc.executeJavaScript(`(() => {
+      const fb = document.querySelector('.dock-capsule .fallback-badge');
+      return fb ? {
+        hasPlainClass: fb.classList.contains('plain'),
+        bg: getComputedStyle(fb).backgroundColor,
+        text: fb.textContent?.trim() ?? ''
+      } : { hasPlainClass: false, bg: 'MISSING', text: '' };
+    })()`)) as { hasPlainClass: boolean; bg: string; text: string };
+    return { ok, ...snap };
+  })()) as { ok: boolean; hasPlainClass: boolean; bg: string; text: string };
+  const plainMonogramFallbackOk = plainMonogramDiag.ok;
+
+  mainInst.tabManager.switchTab(createdTabId);
+  const zOrderAfterSwitch2 = isViewZOrderValid(mainInst);
+
+  // Verify Option 3 unified 56px capsule geometry, 0 text labels, in-capsule 48x48px [data-dock-plus], and sliding [data-dock-pill]
+  let dockCapsuleDiag: Record<string, unknown> | null = null;
+  const dockCapsuleOption3Ok = await (async () => {
+    const geomReady = await waitForCondition(
+      async () =>
+        Boolean(
+          await dockWc.executeJavaScript(
+            'Boolean(document.querySelector(".dock-capsule") && document.querySelector("[data-dock-pill]") && document.querySelector("[data-dock-plus]") && document.querySelectorAll("[data-dock-item]").length >= 2)'
+          )
+        ),
+      1500
+    );
+    if (!geomReady) return false;
+    await waitForPaint(240);
+
+    const beforeHover = (await dockWc.executeJavaScript(`(() => {
+      const capsule = document.querySelector('.dock-capsule');
+      const pill = document.querySelector('[data-dock-pill]');
+      const plusEl = document.querySelector('[data-dock-plus]');
+      const items = Array.from(document.querySelectorAll('[data-dock-item]'));
+      const tabItems = Array.from(document.querySelectorAll('.dock-tab-list [data-dock-item]'));
+      const labelEls = capsule?.querySelectorAll('.capsule-short-label, .liquid-short-label, .tab-title, .dock-label').length ?? 0;
+      const nonMonogramText = items.reduce((acc, el) => {
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll('.fallback-badge').forEach((n) => n.remove());
+        return acc + (clone.textContent?.trim() ?? '');
+      }, '');
+      const cr = capsule?.getBoundingClientRect();
+      const ccs = capsule ? getComputedStyle(capsule) : null;
+      const pr = pill?.getBoundingClientRect();
+      const pcs = pill ? getComputedStyle(pill) : null;
+      const plusRect = plusEl?.getBoundingClientRect();
+      const dividerCount = document.querySelectorAll('.dock-divider').length;
+      const stridePair = tabItems.length >= 2 ? tabItems : items;
+      const firstItemRect = stridePair[0]?.getBoundingClientRect();
+      const secondItemRect = stridePair[1]?.getBoundingClientRect();
+      const slotStride =
+        firstItemRect && secondItemRect
+          ? Number(Math.abs(secondItemRect.top - firstItemRect.top).toFixed(1))
+          : 0;
+      return {
+        capsuleW: cr ? Number(cr.width.toFixed(1)) : 0,
+        capsuleH: cr ? Number(cr.height.toFixed(1)) : 0,
+        capsuleRadius: ccs ? parseFloat(ccs.borderTopLeftRadius) || 0 : 0,
+        dividerCount,
+        plusInsideCapsule: Boolean(plusEl?.closest('.dock-capsule')),
+        plusW: plusRect ? Number(plusRect.width.toFixed(1)) : 0,
+        plusH: plusRect ? Number(plusRect.height.toFixed(1)) : 0,
+        pillTopBefore: pr ? Number(pr.top.toFixed(1)) : -1,
+        pillW: pr ? Number(pr.width.toFixed(1)) : 0,
+        pillH: pr ? Number(pr.height.toFixed(1)) : 0,
+        pillRadius: pcs ? parseFloat(pcs.borderTopLeftRadius) || 0 : 0,
+        slotStride,
+        itemCount: items.length,
+        labelEls,
+        nonMonogramText
+      };
+    })()`)) as {
+      capsuleW: number;
+      capsuleH: number;
+      capsuleRadius: number;
+      dividerCount: number;
+      plusInsideCapsule: boolean;
+      plusW: number;
+      plusH: number;
+      pillTopBefore: number;
+      pillW: number;
+      pillH: number;
+      pillRadius: number;
+      slotStride: number;
+      itemCount: number;
+      labelEls: number;
+      nonMonogramText: string;
+    };
+
+    // Hover a non-active item (different from active tab) and verify [data-dock-pill] glides vertically
+    await dockWc.executeJavaScript(`(() => {
+      const items = Array.from(document.querySelectorAll('[data-dock-item]'));
+      const target = items.find((el) => !el.classList.contains('active')) ?? items[0];
+      target?.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, cancelable: true }));
+    })()`);
+    const pillMovedOk = await waitForCondition(async () => {
+      const topAfter = (await dockWc.executeJavaScript(
+        'document.querySelector("[data-dock-pill]")?.getBoundingClientRect().top ?? -1'
+      )) as number;
+      return topAfter >= 0 && Math.abs(topAfter - beforeHover.pillTopBefore) >= 12;
+    }, 1500);
+    const pillTopAfter = (await dockWc.executeJavaScript(
+      'Number((document.querySelector("[data-dock-pill]")?.getBoundingClientRect().top ?? -1).toFixed(1))'
+    )) as number;
+
+    const n = beforeHover.itemCount;
+    const expectedCapsuleH = 8 + (1 + n) * 48;
+    dockCapsuleDiag = { ...beforeHover, expectedCapsuleH, pillTopAfter, pillMovedOk };
+    return (
+      beforeHover.plusInsideCapsule &&
+      beforeHover.dividerCount === 0 &&
+      Math.abs(beforeHover.capsuleW - 56) <= 1.5 &&
+      Math.abs(beforeHover.capsuleRadius - 28) <= 1.5 &&
+      Math.abs(beforeHover.capsuleH - expectedCapsuleH) <= 2.5 &&
+      Math.abs(beforeHover.slotStride - 48) <= 1.5 &&
+      Math.abs(beforeHover.plusW - 48) <= 1.5 &&
+      Math.abs(beforeHover.plusH - 48) <= 1.5 &&
+      Math.abs(beforeHover.pillW - 48) <= 1.5 &&
+      Math.abs(beforeHover.pillH - 48) <= 1.5 &&
+      Math.abs(beforeHover.pillRadius - 24) <= 1.5 &&
+      beforeHover.labelEls === 0 &&
+      beforeHover.nonMonogramText === '' &&
+      pillMovedOk
+    );
+  })();
+
+  // Verify in-capsule + New Tab button ([data-dock-plus]) position & concentric [data-dock-pill] alignment in 'top' and 'bottom' modes
+  let dockNewTabPosDiag: Record<string, unknown> | null = null;
+  const dockNewTabPositionOk = await (async () => {
+    // Clear hover state from previous check so [data-dock-pill] rests on the active tab slot
+    await dockWc.executeJavaScript(`(() => {
+      const capsule = document.querySelector('.dock-capsule');
+      capsule?.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true, cancelable: true }));
+    })()`);
+
+    const readPos = async () =>
+      (await dockWc.executeJavaScript(`(() => {
+        const plusEl = document.querySelector('[data-dock-plus]');
+        const pillEl = document.querySelector('[data-dock-pill]');
+        const items = Array.from(document.querySelectorAll('[data-dock-item]'));
+        const activeSlot = document.querySelector('.dock-slot.active[data-dock-item]');
+        if (!plusEl || !pillEl || items.length === 0 || !activeSlot) return null;
+        const plusRect = plusEl.getBoundingClientRect();
+        const firstItemRect = items[0].getBoundingClientRect();
+        const lastItemRect = items[items.length - 1].getBoundingClientRect();
+        const pillRect = pillEl.getBoundingClientRect();
+        const activeRect = activeSlot.getBoundingClientRect();
+        const pillCenterY = pillRect.top + pillRect.height / 2;
+        const activeCenterY = activeRect.top + activeRect.height / 2;
+        return {
+          plusInsideCapsule: Boolean(plusEl.closest('.dock-capsule')),
+          plusTop: Number(plusRect.top.toFixed(1)),
+          plusBottom: Number(plusRect.bottom.toFixed(1)),
+          firstItemTop: Number(firstItemRect.top.toFixed(1)),
+          lastItemBottom: Number(lastItemRect.bottom.toFixed(1)),
+          pillCenterY: Number(pillCenterY.toFixed(2)),
+          activeCenterY: Number(activeCenterY.toFixed(2)),
+          pillCenterDelta: Number(Math.abs(pillCenterY - activeCenterY).toFixed(2))
+        };
+      })()`)) as {
+        plusInsideCapsule: boolean;
+        plusTop: number;
+        plusBottom: number;
+        firstItemTop: number;
+        lastItemBottom: number;
+        pillCenterY: number;
+        activeCenterY: number;
+        pillCenterDelta: number;
+      } | null;
+
+    const topOk = await waitForCondition(async () => {
+      const p = await readPos();
+      return Boolean(
+        p &&
+          p.plusInsideCapsule &&
+          p.plusBottom <= p.firstItemTop &&
+          p.pillCenterDelta <= 1.5
+      );
+    }, 1500);
+    const topPos = await readPos();
+
+    await shellWc.executeJavaScript('window.aphrodite.updateTheme({ dockNewTabPosition: "bottom" })');
+    const bottomOk = await waitForCondition(async () => {
+      const p = await readPos();
+      return Boolean(
+        p &&
+          p.plusInsideCapsule &&
+          p.plusTop >= p.lastItemBottom &&
+          p.pillCenterDelta <= 1.5
+      );
+    }, 1500);
+    const bottomPos = await readPos();
+
+    await shellWc.executeJavaScript('window.aphrodite.updateTheme({ dockNewTabPosition: "top" })');
+    const restoredTopOk = await waitForCondition(async () => {
+      const p = await readPos();
+      return Boolean(
+        p &&
+          p.plusInsideCapsule &&
+          p.plusBottom <= p.firstItemTop &&
+          p.pillCenterDelta <= 1.5
+      );
+    }, 1500);
+
+    dockNewTabPosDiag = { topPos, bottomPos, topOk, bottomOk, restoredTopOk };
+    return topOk && bottomOk && restoredTopOk;
+  })();
+
+  // Verify Organic Tab Hover Preview ([data-dock-preview]):
+  //   - Hovering tab slot expands dockView to width === 336 with zero screen Y shift of .dock-capsule
+  //   - Renders [data-dock-preview] with title + domain + live JPEG thumbnail (or clean fallback)
+  //   - Leaving .dock-capsule shrinks dockView back to 76px after exit animation
+  let dockHoverPreviewDiag: Record<string, unknown> | null = null;
+  const dockHoverPreviewOk = await (async () => {
+    // Ensure we start cleanly at rest (width === 76)
+    await dockWc.executeJavaScript(`(() => {
+      const capsule = document.querySelector('.dock-capsule');
+      capsule?.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true, cancelable: true }));
+    })()`);
+    const restedBefore = await waitForCondition(
+      () => mainInst.viewCoordinator.dockView.getBounds().width === 76,
+      1500
+    );
+    await waitForPaint(100);
+
+    const restBounds = mainInst.viewCoordinator.dockView.getBounds();
+    const restCapsuleCenterLocal = (await dockWc.executeJavaScript(`(() => {
+      const cr = document.querySelector('.dock-capsule')?.getBoundingClientRect();
+      return cr ? cr.top + cr.height / 2 : -1;
+    })()`)) as number;
+    const restScreenY = restBounds.y + restCapsuleCenterLocal;
+
+    const previewDataUrl = (await dockWc.executeJavaScript(
+      `window.aphrodite.getTabPreview(${JSON.stringify(createdTabId)})`
+    )) as string | null;
+    const previewApiOk =
+      previewDataUrl === null ||
+      (typeof previewDataUrl === 'string' &&
+        previewDataUrl.startsWith('data:image/jpeg;base64,'));
+
+    // Hover the active tab slot
+    await dockWc.executeJavaScript(`(() => {
+      const activeSlot = document.querySelector('.dock-slot.active[data-dock-item]') ??
+        document.querySelector('[data-dock-item]');
+      activeSlot?.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, cancelable: true }));
+    })()`);
+
+    let expandedCapsuleCenterLocal = -1;
+    let previewDom: {
+      hasPreview: boolean;
+      title: string;
+      domain: string;
+      imgSrc: string;
+      hasFallback: boolean;
+      capsuleCenterLocal: number;
+    } | null = null;
+
+    const expandedOk = await waitForCondition(async () => {
+      const db = mainInst.viewCoordinator.dockView.getBounds();
+      if (db.width !== 336) return false;
+      previewDom = (await dockWc.executeJavaScript(`(() => {
+        const card = document.querySelector('[data-dock-preview]');
+        const cr = document.querySelector('.dock-capsule')?.getBoundingClientRect();
+        if (!card || !cr) return null;
+        const title = card.querySelector('.dock-preview-title')?.textContent?.trim() ?? '';
+        const domain = card.querySelector('.dock-preview-domain')?.textContent?.trim() ?? '';
+        const img = card.querySelector('.dock-preview-img');
+        const imgSrc = img?.getAttribute('src') ?? '';
+        const hasFallback = Boolean(card.querySelector('.dock-preview-fallback'));
+        return {
+          hasPreview: true,
+          title,
+          domain,
+          imgSrc,
+          hasFallback,
+          capsuleCenterLocal: cr.top + cr.height / 2
+        };
+      })()`)) as typeof previewDom;
+      if (previewDom) {
+        expandedCapsuleCenterLocal = previewDom.capsuleCenterLocal;
+      }
+      return Boolean(
+        previewDom?.hasPreview &&
+          previewDom.title.length > 0 &&
+          previewDom.domain.length > 0 &&
+          (previewDom.imgSrc.startsWith('data:image/jpeg;base64,') || previewDom.hasFallback)
+      );
+    }, 2000);
+
+    const expandedBounds = mainInst.viewCoordinator.dockView.getBounds();
+    const expandedScreenY =
+      expandedCapsuleCenterLocal >= 0 ? expandedBounds.y + expandedCapsuleCenterLocal : -999;
+    const zeroYShiftOk =
+      restCapsuleCenterLocal >= 0 && Math.abs(expandedScreenY - restScreenY) <= 1;
+
+    // Leave .dock-capsule and wait for shrink back to 76px after exit animation
+    await dockWc.executeJavaScript(`(() => {
+      const capsule = document.querySelector('.dock-capsule');
+      capsule?.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true, cancelable: true }));
+    })()`);
+    const shrunkOk = await waitForCondition(
+      async () =>
+        !mainInst.viewCoordinator.getDockHoverOpen() &&
+        mainInst.viewCoordinator.dockView.getBounds().width === 76 &&
+        Boolean(
+          await dockWc.executeJavaScript('!document.querySelector("[data-dock-preview]")')
+        ),
+      1500
+    );
+
+    dockHoverPreviewDiag = {
+      restedBefore,
+      restBounds,
+      expandedBounds,
+      restScreenY: Number(restScreenY.toFixed(2)),
+      expandedScreenY: Number(expandedScreenY.toFixed(2)),
+      zeroYShiftOk,
+      previewApiOk,
+      previewDataUrlPrefix: previewDataUrl ? previewDataUrl.slice(0, 32) : null,
+      previewDom,
+      expandedOk,
+      shrunkOk
+    };
+    return restedBefore && previewApiOk && expandedOk && zeroYShiftOk && shrunkOk;
+  })();
+
+  // Verify dockHoverOpen resets to false when opening a full overlay ('settings-modal' & 'command-new')
+  let dockHoverResetDiag: Record<string, unknown> | null = null;
+  const dockHoverResetOnFullOverlayOk = await (async () => {
+    mainInst.viewCoordinator.setDockHoverOpen(true);
+    const openedBeforeSettings = await waitForCondition(
+      () =>
+        mainInst.viewCoordinator.getDockHoverOpen() &&
+        mainInst.viewCoordinator.dockView.getBounds().width === 336,
+      1000
+    );
+    ctx.setOverlayMode(mainInst, 'settings-modal');
+    const resetOnSettings = await waitForCondition(
+      () =>
+        !mainInst.viewCoordinator.getDockHoverOpen() &&
+        mainInst.viewCoordinator.dockView.getBounds().width === 0,
+      1000
+    );
+    ctx.setOverlayMode(mainInst, 'none');
+    const restoredAfterSettings = await waitForCondition(
+      () =>
+        !mainInst.viewCoordinator.getDockHoverOpen() &&
+        mainInst.viewCoordinator.dockView.getBounds().width === 76,
+      1000
+    );
+
+    mainInst.viewCoordinator.setDockHoverOpen(true);
+    const openedBeforeCommand = await waitForCondition(
+      () =>
+        mainInst.viewCoordinator.getDockHoverOpen() &&
+        mainInst.viewCoordinator.dockView.getBounds().width === 336,
+      1000
+    );
+    ctx.setOverlayMode(mainInst, 'command-new');
+    const resetOnCommand = await waitForCondition(
+      () =>
+        !mainInst.viewCoordinator.getDockHoverOpen() &&
+        mainInst.viewCoordinator.dockView.getBounds().width === 0,
+      1000
+    );
+    ctx.setOverlayMode(mainInst, 'none');
+    const restoredAfterCommand = await waitForCondition(
+      () =>
+        !mainInst.viewCoordinator.getDockHoverOpen() &&
+        mainInst.viewCoordinator.dockView.getBounds().width === 76,
+      1000
+    );
+
+    dockHoverResetDiag = {
+      openedBeforeSettings,
+      resetOnSettings,
+      restoredAfterSettings,
+      openedBeforeCommand,
+      resetOnCommand,
+      restoredAfterCommand
+    };
+    return (
+      openedBeforeSettings &&
+      resetOnSettings &&
+      restoredAfterSettings &&
+      openedBeforeCommand &&
+      resetOnCommand &&
+      restoredAfterCommand
+    );
+  })();
+
+  // Verify alwaysShowTabCloseButtons renders .dock-slot-close visibly without hover
+  // and .dock-slot-wrap is not nested inside <button> / [role="button"]
+  let alwaysShowTabCloseDiag: Record<string, unknown> | null = null;
+  const alwaysShowTabCloseButtonsOk = await (async () => {
+    const prevAlwaysShow = ctx.stateStore.getSettings().alwaysShowTabCloseButtons;
+    await dockWc.executeJavaScript(`(() => {
+      const capsule = document.querySelector('.dock-capsule');
+      capsule?.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true, cancelable: true }));
+    })()`);
+
+    const a11yNestingDiag = (await dockWc.executeJavaScript(`(() => {
+      const wraps = Array.from(document.querySelectorAll('.dock-slot-wrap'));
+      if (wraps.length === 0) return { ok: false, count: 0 };
+      const allValid = wraps.every((wrap) => {
+        const insideInteractive = Boolean(wrap.closest('button, [role="button"]'));
+        const slotBtn = wrap.querySelector(':scope > button.dock-slot');
+        const closeBtn = wrap.querySelector(':scope > button.dock-slot-close');
+        const nestedButtons = Boolean(
+          slotBtn?.querySelector('button, [role="button"]') ||
+          closeBtn?.querySelector('button, [role="button"]')
+        );
+        return !insideInteractive && Boolean(slotBtn) && Boolean(closeBtn) && !nestedButtons;
+      });
+      return { ok: allValid, count: wraps.length };
+    })()`)) as { ok: boolean; count: number };
+
+    ctx.stateStore.updateSettings({ alwaysShowTabCloseButtons: true });
+    ctx.broadcastAllInstances();
+    const visibleWhenEnabled = await waitForCondition(
+      async () =>
+        Boolean(
+          await dockWc.executeJavaScript(`(() => {
+            const wraps = Array.from(document.querySelectorAll('.dock-slot-wrap'));
+            if (wraps.length === 0) return false;
+            return wraps.every((wrap) => {
+              const closeBtn = wrap.querySelector('.dock-slot-close');
+              if (!closeBtn) return false;
+              const cs = getComputedStyle(closeBtn);
+              const r = closeBtn.getBoundingClientRect();
+              return (
+                wrap.classList.contains('show-close') &&
+                cs.opacity === '1' &&
+                cs.pointerEvents !== 'none' &&
+                r.width > 0 &&
+                r.height > 0
+              );
+            });
+          })()`)
+        ),
+      1500
+    );
+
+    ctx.stateStore.updateSettings({ alwaysShowTabCloseButtons: prevAlwaysShow });
+    ctx.broadcastAllInstances();
+    const restoredWhenDisabled = prevAlwaysShow
+      ? true
+      : await waitForCondition(
+          async () =>
+            Boolean(
+              await dockWc.executeJavaScript(`(() => {
+                const wraps = Array.from(document.querySelectorAll('.dock-slot-wrap'));
+                if (wraps.length === 0) return false;
+                return wraps.every((wrap) => {
+                  const closeBtn = wrap.querySelector('.dock-slot-close');
+                  return Boolean(closeBtn && !wrap.classList.contains('show-close') && getComputedStyle(closeBtn).opacity === '0');
+                });
+              })()`)
+            ),
+          1500
+        );
+
+    alwaysShowTabCloseDiag = {
+      a11yNestingDiag,
+      visibleWhenEnabled,
+      restoredWhenDisabled
+    };
+    return a11yNestingDiag.ok && visibleWhenEnabled && restoredWhenDisabled;
+  })();
+
+  // Verify cycleSidebarMode always keeps 'expanded' (always-on floating dock)
+  ctx.cycleSidebarMode(mainInst);
+  const keptExpanded1 = ctx.stateStore.getSettings().sidebarMode === 'expanded';
+  ctx.cycleSidebarMode(mainInst);
+  const keptExpanded2 = ctx.stateStore.getSettings().sidebarMode === 'expanded';
+  const sidebarCycleOk = keptExpanded1 && keptExpanded2;
+
+  const overlayPersistenceOk =
+    zOrderAfterSwitch1 &&
+    zOrderAfterSwitch2 &&
+    isViewZOrderValid(mainInst) &&
+    dockCapsuleOption3Ok &&
+    dockNewTabPositionOk &&
+    dockHoverPreviewOk &&
+    sidebarCycleOk;
+
+  await mainInst.tabManager.closeTab(secondSampleId);
+
+  // 2. Zen-style tab utilities: duplicate, reopen closed, Shift shortcuts, zoom, media perms
   const utilityUrl = 'https://example.com/zen-tab';
   await mainInst.tabManager.createTab(utilityUrl, false);
   const utilityTab = mainInst.tabManager.getTabs().find((t) => t.url === utilityUrl);
@@ -183,20 +2102,20 @@ export async function runSmokeSuite(
   if (activeForDuplicate) await mainInst.tabManager.closeTab(activeForDuplicate);
   const countBeforeReopen = mainInst.tabManager.getTabs().length;
   mainInst.tabManager.handleAcceleratorInput(fakeEvent, accelerator('t', true));
-  for (let i = 0; i < 30; i += 1) {
-    if (mainInst.tabManager.getTabs().length === countBeforeReopen + 1) break;
-    await new Promise((r) => setTimeout(r, 25));
-  }
+  await waitForCondition(
+    () => mainInst.tabManager.getTabs().length === countBeforeReopen + 1,
+    1000
+  );
   const reopenOk =
     mainInst.tabManager.getTabs().length === countBeforeReopen + 1 &&
     mainInst.tabManager.getActiveTab()?.state.url === utilityUrl;
 
   const countBeforeShiftDuplicate = mainInst.tabManager.getTabs().length;
   mainInst.tabManager.handleAcceleratorInput(fakeEvent, accelerator('d', true));
-  for (let i = 0; i < 30; i += 1) {
-    if (mainInst.tabManager.getTabs().length === countBeforeShiftDuplicate + 1) break;
-    await new Promise((r) => setTimeout(r, 25));
-  }
+  await waitForCondition(
+    () => mainInst.tabManager.getTabs().length === countBeforeShiftDuplicate + 1,
+    1000
+  );
   const shiftDuplicateOk =
     mainInst.tabManager.getTabs().length === countBeforeShiftDuplicate + 1 &&
     ctx.stateStore.isBookmarked(utilityUrl) === bookmarkBefore;
@@ -232,7 +2151,7 @@ export async function runSmokeSuite(
   });
   ctx.sitePermissionManager.handleSettingsUpdated(ctx.stateStore.getSettings());
   const restoredWc = restoredZoomTabId ? mainInst.tabManager.getTabWebContents(restoredZoomTabId) : null;
-  for (let i = 0; i < 40 && restoredWc && !restoredWc.getURL().startsWith('https://example.com/'); i += 1) {
+  for (let i = 0; i < 60 && restoredWc && !restoredWc.getURL().startsWith('https://example.com/'); i += 1) {
     await new Promise((r) => setTimeout(r, 25));
   }
   const mediaPermStates = restoredWc
@@ -259,206 +2178,593 @@ export async function runSmokeSuite(
     await mainInst.tabManager.closeTab(tab.id);
   }
 
-  // 2. Settings live sync + separate categories + GlassColorPicker check (zero native color inputs)
+  // defaultZoomFactor baseline zoom
+  const previousDefaultZoom = ctx.stateStore.getSettings().defaultZoomFactor;
+  const freshZoomUrl = 'https://example.com/default-zoom-baseline';
+  ctx.stateStore.clearSiteZoom(freshZoomUrl);
+  await shellWc.executeJavaScript('window.aphrodite.updateSettings({ defaultZoomFactor: 1.25 })');
+  const defaultZoomUpdated = await waitForCondition(
+    () => Math.abs(ctx.stateStore.getSettings().defaultZoomFactor - 1.25) < 0.01
+  );
+  const freshZoomTabId = await mainInst.tabManager.createTab(freshZoomUrl, true);
+  const freshZoomApplied = await waitForCondition(() => {
+    const state = mainInst.tabManager.getTabState(freshZoomTabId);
+    const wc = mainInst.tabManager.getTabWebContents(freshZoomTabId);
+    return Boolean(
+      state &&
+        wc &&
+        Math.abs(state.zoomFactor - 1.25) < 0.01 &&
+        Math.abs(wc.getZoomFactor() - 1.25) < 0.05 &&
+        ctx.stateStore.getSiteZoom(freshZoomUrl) === null
+    );
+  }, 4500);
+  await shellWc.executeJavaScript(
+    `window.aphrodite.updateSettings({ defaultZoomFactor: ${previousDefaultZoom} })`
+  );
+  const defaultZoomRestored = await waitForCondition(() => {
+    const state = mainInst.tabManager.getTabState(freshZoomTabId);
+    const wc = mainInst.tabManager.getTabWebContents(freshZoomTabId);
+    return Boolean(
+      Math.abs(ctx.stateStore.getSettings().defaultZoomFactor - previousDefaultZoom) < 0.01 &&
+        state &&
+        wc &&
+        Math.abs(state.zoomFactor - previousDefaultZoom) < 0.01 &&
+        Math.abs(wc.getZoomFactor() - previousDefaultZoom) < 0.05
+    );
+  }, 2000);
+  if (freshZoomTabId) {
+    await mainInst.tabManager.closeTab(freshZoomTabId);
+  }
+  const defaultZoomOk = defaultZoomUpdated && freshZoomApplied && defaultZoomRestored;
+
+  // 3. Floating macOS Settings Modal inside overlayView (no settings tab created!)
+  const tabsBeforeSettings = mainInst.tabManager.getTabs().length;
+  const activeTabBeforeSettings = mainInst.tabManager.getActiveTabId() ?? '';
+  const openSettingsReturn = await mainInst.tabManager.openSettingsTab();
+  const openedViaHelperOk =
+    openSettingsReturn === activeTabBeforeSettings &&
+    mainInst.overlayMode === 'settings-modal' &&
+    mainInst.tabManager.getTabs().length === tabsBeforeSettings;
+
+  ctx.setOverlayMode(mainInst, 'none');
+  await shellWc.executeJavaScript('window.aphrodite.openOverlay("settings-modal")');
+  const settingsModalVisibleOk = await waitForCondition(
+    async () =>
+      Boolean(
+        mainInst.overlayMode === 'settings-modal' &&
+          mainInst.tabManager.getTabs().length === tabsBeforeSettings &&
+          (await ovWc.executeJavaScript(
+            'Boolean(document.querySelector(".settings-modal") && document.querySelectorAll(".nav-item").length === 10)'
+          ))
+      ),
+    2000
+  );
+
+  // Verify 0 native <select> and 0 native <input type="color"> across ALL 10 settings sections
+  let zeroNativeSelectsOk = true;
+  let zeroNativeColorInputsOk = true;
+  const sectionLabels = [
+    '일반',
+    '검색',
+    '단축키',
+    '모양',
+    '북마크 · 기록',
+    '개인정보 · 사이트',
+    '비밀번호',
+    '광고 차단',
+    '확장 프로그램 · 장치',
+    '성능 · 시스템'
+  ];
+  for (const label of sectionLabels) {
+    await ovWc.executeJavaScript(`(() => {
+      const items = Array.from(document.querySelectorAll('.nav-item'));
+      items.find((el) => el.textContent?.trim() === ${JSON.stringify(label)})?.click();
+    })()`);
+    await waitForPaint(50);
+    const counts = (await ovWc.executeJavaScript(`({
+      selects: document.querySelectorAll('select').length,
+      colors: document.querySelectorAll('input[type="color"]').length
+    })`)) as { selects: number; colors: number };
+    if (counts.selects > 0) zeroNativeSelectsOk = false;
+    if (counts.colors > 0) zeroNativeColorInputsOk = false;
+  }
+
+  // Verify privileged IPCs inside overlayView settings-modal (`listCookieSites`, `setShortcutCapture`)
+  const overlayCookieIpcOk = Boolean(
+    await ovWc.executeJavaScript(
+      'window.aphrodite.listCookieSites().then((res) => Array.isArray(res), () => false)'
+    )
+  );
+  const overlayShortcutCaptureIpcOk = Boolean(
+    await ovWc.executeJavaScript(
+      'window.aphrodite.setShortcutCapture(true).then(() => window.aphrodite.setShortcutCapture(false)).then(() => true, () => false)'
+    )
+  );
+
+  // Verify shell is still rejected for sensitive credential reveal IPC
+  const shellRevealRejected = Boolean(
+    await shellWc.executeJavaScript(
+      'window.aphrodite.revealSavedCredential("fake-id").then(() => false, () => true)'
+    )
+  );
+
+  // Verify 개인정보 · 사이트 GlassSelect triggers
+  await ovWc.executeJavaScript(`(() => {
+    Array.from(document.querySelectorAll('.nav-item')).find((el) => el.textContent?.includes('개인정보'))?.click();
+  })()`);
+  const privacyUiOk = await waitForCondition(
+    async () =>
+      Boolean(
+        await ovWc.executeJavaScript(`Boolean(
+          document.querySelector('.privacy-settings') &&
+          document.querySelectorAll('.permission-row').length === 6 &&
+          document.querySelectorAll('select').length === 0 &&
+          document.querySelectorAll('.privacy-settings .glass-select-trigger').length >= 6
+        )`)
+      ),
+    1500
+  );
+
+  // Verify 북마크 · 기록 GlassSelect triggers on both tabs
+  await ovWc.executeJavaScript(`(() => {
+    Array.from(document.querySelectorAll('.nav-item')).find((el) => el.textContent?.includes('북마크'))?.click();
+  })()`);
+  const libraryBookmarksUiOk = await waitForCondition(
+    async () =>
+      Boolean(
+        await ovWc.executeJavaScript(`Boolean(
+          document.querySelector('.library-settings') &&
+          document.querySelector('.sp-tabs') &&
+          document.querySelectorAll('select').length === 0 &&
+          document.querySelectorAll('.library-settings .glass-select-trigger').length >= 1
+        )`)
+      ),
+    1500
+  );
+  await ovWc.executeJavaScript(`(() => {
+    Array.from(document.querySelectorAll('.library-settings .sp-tabs button')).find((el) => el.textContent?.includes('기록'))?.click();
+  })()`);
+  const libraryHistoryUiOk = await waitForCondition(
+    async () =>
+      Boolean(
+        await ovWc.executeJavaScript(`Boolean(
+          document.querySelectorAll('select').length === 0 &&
+          document.querySelectorAll('.library-settings .glass-select-trigger').length >= 1
+        )`)
+      ),
+    1500
+  );
+  const libraryUiOk = libraryBookmarksUiOk && libraryHistoryUiOk;
+
+  // Verify 비밀번호 section with DPAPI save/reveal/delete inside settings-modal
   const passwordUiAvailable = await safeStorage.isAsyncEncryptionAvailable();
   const passwordUiSaved = passwordUiAvailable
     ? await ctx.passwordVault.saveCredential('https://example.com/login', 'smoke-user', 'smoke-password')
     : true;
-  const settingsTabId = await mainInst.tabManager.openSettingsTab();
-  const settingsTab = mainInst.tabManager.getActiveTab();
-  let settingsLiveSyncOk = false;
-  if (settingsTabId && settingsTab?.view) {
-    await settingsTab.view.webContents.executeJavaScript(
-      'window.aphrodite.updateSettings({ showNewTabShortcuts: false })'
+  ctx.broadcastAllInstances();
+  await ovWc.executeJavaScript(`(() => {
+    Array.from(document.querySelectorAll('.nav-item')).find((el) => el.textContent?.includes('비밀번호'))?.click();
+  })()`);
+  let passwordUiOk = !passwordUiAvailable;
+  if (passwordUiAvailable) {
+    const passwordListUiOk = await waitForCondition(
+      async () =>
+        Boolean(
+          await ovWc.executeJavaScript(`(() => {
+            const row = document.querySelector('.password-settings .site-row');
+            return Boolean(row && row.textContent?.includes('example.com') && row.textContent?.includes('계정 1개'));
+          })()`)
+        ),
+      1500
     );
-    await new Promise((r) => setTimeout(r, 120));
-    settingsLiveSyncOk = Boolean(
-      await settingsTab.view.webContents.executeJavaScript(`(() => {
-        const navLabels = Array.from(document.querySelectorAll('.nav-item')).map(el => el.textContent?.trim());
-        const hasSeparatedCategories = navLabels.includes('검색') && navLabels.includes('비밀번호') && navLabels.includes('성능 · 시스템');
-        const noNativeColor = document.querySelectorAll('input[type="color"]').length === 0;
-        const syncOk =
-          document.querySelector('.settings-root')?.getAttribute('data-pure') !== null &&
-          document.querySelector('[aria-label="새 탭 바로가기 전환"]')?.classList.contains('on') === false;
-        return hasSeparatedCategories && noNativeColor && syncOk;
-      })()`)
+    await ovWc.executeJavaScript(
+      'document.querySelector(".password-settings .site-row")?.click()'
     );
-    await settingsTab.view.webContents.executeJavaScript(
-      'window.aphrodite.updateSettings({ showNewTabShortcuts: true })'
+    const passwordDetailUiOk = await waitForCondition(
+      async () =>
+        Boolean(
+          await ovWc.executeJavaScript(`(() => {
+            const detail = document.querySelector('.password-settings .site-detail');
+            return Boolean(detail && detail.textContent?.includes('smoke-user'));
+          })()`)
+        ),
+      1500
     );
-    await new Promise((r) => setTimeout(r, 80));
-  }
-
-  let settingsExtendedUiOk = false;
-  if (settingsTabId && settingsTab?.view) {
-    const settingsWc = settingsTab.view.webContents;
-    await settingsWc.executeJavaScript(`(() => {
-      const items = Array.from(document.querySelectorAll('.nav-item'));
-      items.find((el) => el.textContent?.includes('개인정보'))?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    })()`);
-    await new Promise((r) => setTimeout(r, 100));
-    const privacyUiOk = Boolean(await settingsWc.executeJavaScript(
-      'Boolean(document.querySelector(".privacy-settings") && document.querySelectorAll(".permission-row").length === 6)'
-    ));
-    await settingsWc.executeJavaScript(`(() => {
-      const items = Array.from(document.querySelectorAll('.nav-item'));
-      items.find((el) => el.textContent?.includes('북마크'))?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    })()`);
-    await new Promise((r) => setTimeout(r, 100));
-    const libraryUiOk = Boolean(await settingsWc.executeJavaScript(
-      'Boolean(document.querySelector(".library-settings") && document.querySelector(".sp-tabs"))'
-    ));
-
-    await settingsWc.executeJavaScript(`(() => {
-      const items = Array.from(document.querySelectorAll('.nav-item'));
-      items.find((el) => el.textContent?.includes('비밀번호'))?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    })()`);
-    await new Promise((r) => setTimeout(r, 100));
-    const passwordListUiOk = !passwordUiAvailable || Boolean(await settingsWc.executeJavaScript(`(() => {
-      const row = document.querySelector('.password-settings .site-row');
-      return Boolean(row && row.textContent?.includes('example.com') && row.textContent?.includes('계정 1개'));
-    })()`));
-    let passwordDetailUiOk = !passwordUiAvailable;
-    let passwordRevealUiOk = !passwordUiAvailable;
-    if (passwordUiAvailable) {
-      await settingsWc.executeJavaScript(
-        'document.querySelector(".password-settings .site-row")?.dispatchEvent(new MouseEvent("click", { bubbles: true }))'
-      );
-      for (let i = 0; i < 20; i += 1) {
-        passwordDetailUiOk = Boolean(await settingsWc.executeJavaScript(`(() => {
-          const detail = document.querySelector('.password-settings .site-detail');
-          return Boolean(detail && detail.textContent?.includes('smoke-user') && detail.textContent?.includes('아이디') && detail.textContent?.includes('비밀번호'));
-        })()`));
-        if (passwordDetailUiOk) break;
-        await new Promise((r) => setTimeout(r, 25));
-      }
-      await settingsWc.executeJavaScript(
-        'document.querySelector(".password-settings .reveal-button")?.click()'
-      );
-      for (let i = 0; i < 30; i += 1) {
-        passwordRevealUiOk = Boolean(await settingsWc.executeJavaScript(
-          'document.querySelector(".password-settings .saved-password")?.textContent?.trim() === "smoke-password"'
-        ));
-        if (passwordRevealUiOk) break;
-        await new Promise((r) => setTimeout(r, 25));
-      }
-      await settingsWc.executeJavaScript(
-        'document.querySelector(".password-settings .delete-button")?.click()'
-      );
-      for (let i = 0; i < 30; i += 1) {
-        if (!ctx.passwordVault.listMetadata().some((item) => item.username === 'smoke-user')) break;
-        await new Promise((r) => setTimeout(r, 25));
-      }
-    }
-    const passwordUiOk = Boolean(
+    await ovWc.executeJavaScript(
+      'document.querySelector(".password-settings .reveal-button")?.click()'
+    );
+    const passwordRevealUiOk = await waitForCondition(
+      async () =>
+        Boolean(
+          await ovWc.executeJavaScript(
+            'document.querySelector(".password-settings .saved-password")?.textContent?.trim() === "smoke-password"'
+          )
+        ),
+      1500
+    );
+    await ovWc.executeJavaScript(
+      'document.querySelector(".password-settings .delete-button")?.click()'
+    );
+    const passwordDeletedOk = await waitForCondition(
+      () => !ctx.passwordVault.listMetadata().some((item) => item.username === 'smoke-user'),
+      1500
+    );
+    passwordUiOk = Boolean(
       passwordUiSaved &&
         passwordListUiOk &&
         passwordDetailUiOk &&
         passwordRevealUiOk &&
-        !ctx.passwordVault.listMetadata().some((item) => item.username === 'smoke-user')
+        passwordDeletedOk
     );
-    await settingsWc.executeJavaScript(`(() => {
-      const items = Array.from(document.querySelectorAll('.nav-item'));
-      items.find((el) => el.textContent?.trim() === '검색')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    })()`);
-    await new Promise((r) => setTimeout(r, 100));
-    await settingsWc.executeJavaScript(`(() => {
-      const buttons = Array.from(document.querySelectorAll('.search-engine-options .seg-btn'));
-      buttons.find((el) => el.textContent?.includes('직접 입력'))?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    })()`);
-    await new Promise((r) => setTimeout(r, 100));
-    const customInputVisible = Boolean(await settingsWc.executeJavaScript(
-      'Boolean(document.querySelector(".custom-search-input"))'
-    ));
-    await settingsWc.executeJavaScript(`(() => {
-      const input = document.querySelector('.custom-search-input');
-      if (input) {
-        input.value = 'https://www.bing.com/search?q=%s';
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-    })()`);
-    await new Promise((r) => setTimeout(r, 100));
-    const customSearchSettingsOk = Boolean(
-      customInputVisible &&
-        ctx.stateStore.getSettings().searchEngine === 'custom' &&
-        ctx.stateStore.getSettings().customSearchEngineUrl === 'https://www.bing.com/search?q=%s'
-    );
-    await settingsWc.executeJavaScript(`(() => {
-      const buttons = Array.from(document.querySelectorAll('.search-engine-options .seg-btn'));
-      buttons.find((el) => el.textContent?.trim() === 'Google')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    })()`);
-
-    const tooltipProbe = await settingsWc.executeJavaScript(`(() => {
-      try {
-        const element = document.querySelector('[aria-label="검색 툴팁 전환"]');
-        if (!element) return 'missing';
-        element.click();
-        return 'clicked';
-      } catch (error) {
-        return String(error?.stack || error);
-      }
-    })()`);
-    await new Promise((r) => setTimeout(r, 100));
-    const tooltipsDisabled = !ctx.stateStore.getSettings().searchTooltipsEnabled;
-    const tooltipRestoreProbe = await settingsWc.executeJavaScript(`(() => {
-      try {
-        const element = document.querySelector('[aria-label="검색 툴팁 전환"]');
-        if (!element) return 'missing';
-        element.click();
-        return 'clicked';
-      } catch (error) {
-        return String(error?.stack || error);
-      }
-    })()`);
-    await new Promise((r) => setTimeout(r, 100));
-    const searchTooltipsOk =
-      tooltipProbe === 'clicked' &&
-      tooltipRestoreProbe === 'clicked' &&
-      tooltipsDisabled &&
-      ctx.stateStore.getSettings().searchTooltipsEnabled;
-
-    await settingsWc.executeJavaScript(`(() => {
-      const items = Array.from(document.querySelectorAll('.nav-item'));
-      items.find((el) => el.textContent?.trim() === '단축키')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    })()`);
-    await new Promise((r) => setTimeout(r, 120));
-    await settingsWc.executeJavaScript(
-      'document.querySelector(".shortcut-key")?.dispatchEvent(new MouseEvent("click", { bubbles: true }))'
-    );
-    await new Promise((r) => setTimeout(r, 50));
-    await settingsWc.executeJavaScript(`(() => {
-      const key = document.querySelector('.shortcut-key');
-      key?.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 't', ctrlKey: true, altKey: true, bubbles: true, cancelable: true
-      }));
-    })()`);
-    await new Promise((r) => setTimeout(r, 150));
-    const shortcutEditOk =
-      ctx.stateStore.getSettings().shortcutBindings.newTab === 'Ctrl+Alt+T';
-    mainInst.tabManager.handleAcceleratorInput(fakeEvent, {
-      type: 'keyDown',
-      key: 't',
-      control: true,
-      alt: true,
-      shift: false
-    } as unknown as Parameters<typeof mainInst.tabManager.handleAcceleratorInput>[1]);
-    await new Promise((r) => setTimeout(r, 60));
-    const customShortcutActionOk = mainInst.overlayMode === 'command-new';
-    ctx.setOverlayMode(mainInst, 'none');
-    await settingsWc.executeJavaScript(`(() => {
-      const buttons = Array.from(document.querySelectorAll('.shortcut-settings .sp-btn'));
-      buttons.find((el) => el.textContent?.includes('기본값 복원'))?.click();
-    })()`);
-    await new Promise((r) => setTimeout(r, 100));
-    const shortcutSettingsOk = Boolean(
-      shortcutEditOk &&
-        customShortcutActionOk &&
-        ctx.stateStore.getSettings().shortcutBindings.newTab === 'Ctrl+T'
-    );
-    settingsExtendedUiOk = privacyUiOk && libraryUiOk && passwordUiOk && customSearchSettingsOk && searchTooltipsOk && shortcutSettingsOk;
   }
 
-  // 3. Adblock scriptlet check (including mutedByShield + topPageUrl whitelist exemption)
+  // Verify 검색 section controls (direction, order, tooltips, GlassSelect)
+  await ovWc.executeJavaScript(`(() => {
+    Array.from(document.querySelectorAll('.nav-item')).find((el) => el.textContent?.trim() === '검색')?.click();
+  })()`);
+  const searchSectionOk = await waitForCondition(
+    async () =>
+      Boolean(
+        await ovWc.executeJavaScript(`Boolean(
+          document.querySelector('.section-heading')?.textContent?.trim() === '검색' &&
+          document.querySelectorAll('.glass-select-trigger').length >= 2
+        )`)
+      ),
+    1500
+  );
+  await ovWc.executeJavaScript(
+    'document.querySelector("[aria-label=\\"입력 힌트 툴팁 표시 전환\\"]")?.click()'
+  );
+  const tooltipsToggledOff = await waitForCondition(
+    async () =>
+      Boolean(
+        !ctx.stateStore.getSettings().searchTooltipsEnabled &&
+          (await ovWc.executeJavaScript(
+            'document.querySelector("[aria-label=\\"입력 힌트 툴팁 표시 전환\\"]")?.getAttribute("aria-checked") === "false"'
+          ))
+      ),
+    1500
+  );
+  await ovWc.executeJavaScript(
+    'document.querySelector("[aria-label=\\"입력 힌트 툴팁 표시 전환\\"]")?.click()'
+  );
+  const tooltipsRestored = await waitForCondition(
+    async () =>
+      Boolean(
+        ctx.stateStore.getSettings().searchTooltipsEnabled &&
+          (await ovWc.executeJavaScript(
+            'document.querySelector("[aria-label=\\"입력 힌트 툴팁 표시 전환\\"]")?.getAttribute("aria-checked") === "true"'
+          ))
+      ),
+    1500
+  );
+  const searchTooltipsOk = searchSectionOk && tooltipsToggledOff && tooltipsRestored;
+
+  // Dropdown Portal Regression Check (00:10 Video Bug): 주소창 표시 형식 GlassSelect
+  const prevAddressBarFormat = ctx.stateStore.getSettings().addressBarFormat;
+  const sidebarLeftBeforeDropdown = (await ovWc.executeJavaScript(
+    'document.querySelector(".modal-sidebar")?.getBoundingClientRect().left ?? -1'
+  )) as number;
+  await ovWc.executeJavaScript(
+    'document.querySelector(\'[aria-label="주소창 표시 형식"]\')?.click()'
+  );
+  await waitForPaint(180);
+  const dropdownAlignDiag = (await ovWc.executeJavaScript(`(() => {
+    const modal = document.querySelector('.settings-modal');
+    const sidebar = document.querySelector('.modal-sidebar');
+    const trigger = document.querySelector('[aria-label="주소창 표시 형식"]');
+    const menu = document.querySelector('.glass-select-menu');
+    if (!modal || !sidebar || !trigger || !menu) {
+      return { found: false, hasModal: Boolean(modal), hasSidebar: Boolean(sidebar), hasTrigger: Boolean(trigger), hasMenu: Boolean(menu) };
+    }
+    const triggerRect = trigger.getBoundingClientRect();
+    const menuRect = menu.getBoundingClientRect();
+    const sidebarLeft = sidebar.getBoundingClientRect().left;
+    return {
+      found: true,
+      outsideModal: !modal.contains(menu),
+      insidePortalRoot: Boolean(menu.closest('[data-portal-root]')),
+      leftDelta: Math.abs(menuRect.left - triggerRect.left),
+      belowDelta: Math.abs(menuRect.top - triggerRect.bottom),
+      aboveDelta: Math.abs(triggerRect.top - menuRect.bottom),
+      sidebarLeft
+    };
+  })()`)) as {
+    found: boolean;
+    outsideModal?: boolean;
+    insidePortalRoot?: boolean;
+    leftDelta?: number;
+    belowDelta?: number;
+    aboveDelta?: number;
+    sidebarLeft?: number;
+  };
+  const dropdownOptionClicked = await ovWc.executeJavaScript(`(() => {
+    const opts = Array.from(document.querySelectorAll('.glass-select-option'));
+    const nextOpt = opts.find((el) => !el.classList.contains('selected'));
+    if (!nextOpt) return false;
+    nextOpt.click();
+    return true;
+  })()`);
+  const dropdownSelectedAndClosed = await waitForCondition(
+    async () =>
+      Boolean(
+        ctx.stateStore.getSettings().addressBarFormat !== prevAddressBarFormat &&
+          (await ovWc.executeJavaScript(
+            '!document.querySelector(".glass-select-menu") && Boolean(document.querySelector(".settings-modal"))'
+          ))
+      ),
+    1500
+  );
+  ctx.stateStore.updateSettings({ addressBarFormat: prevAddressBarFormat });
+  ctx.broadcastAllInstances();
+  const dropdownPortalAlignedOk = Boolean(
+    dropdownAlignDiag.found &&
+      dropdownAlignDiag.outsideModal &&
+      dropdownAlignDiag.insidePortalRoot &&
+      (dropdownAlignDiag.leftDelta ?? 999) <= 12 &&
+      ((dropdownAlignDiag.belowDelta ?? 999) <= 16 || (dropdownAlignDiag.aboveDelta ?? 999) <= 16) &&
+      sidebarLeftBeforeDropdown >= 0 &&
+      (dropdownAlignDiag.sidebarLeft ?? -1) >= 0 &&
+      Math.abs((dropdownAlignDiag.sidebarLeft ?? -1) - sidebarLeftBeforeDropdown) < 1 &&
+      dropdownOptionClicked &&
+      dropdownSelectedAndClosed
+  );
+  const searchDiag = searchTooltipsOk
+    ? null
+    : {
+        searchSectionOk,
+        tooltipsToggledOff,
+        tooltipsRestored,
+        heading: await ovWc.executeJavaScript(
+          'document.querySelector(".section-heading")?.textContent?.trim()'
+        ),
+        selectCount: await ovWc.executeJavaScript(
+          'document.querySelectorAll(".glass-select-trigger").length'
+        ),
+        tooltipBtn: await ovWc.executeJavaScript(
+          'Boolean(document.querySelector("[aria-label=\\"입력 힌트 툴팁 표시 전환\\"]"))'
+        ),
+        currentValue: ctx.stateStore.getSettings().searchTooltipsEnabled
+      };
+
+  // Verify 단축키 section renders 3 distinct .sp-group topic cards + recording & rebind
+  await ovWc.executeJavaScript(`(() => {
+    Array.from(document.querySelectorAll('.nav-item')).find((el) => el.textContent?.trim() === '단축키')?.click();
+  })()`);
+  await waitForCondition(
+    async () =>
+      Boolean(await ovWc.executeJavaScript('Boolean(document.querySelector(".shortcut-key"))')),
+    1500
+  );
+  const shortcutGroupsDiag = (await ovWc.executeJavaScript(`(() => {
+    const groups = Array.from(document.querySelectorAll('.shortcut-settings .sp-group'));
+    const titles = Array.from(document.querySelectorAll('.shortcut-settings .sp-section-title')).map((el) => el.textContent?.trim());
+    return { groupCount: groups.length, titles };
+  })()`)) as { groupCount: number; titles: string[] };
+  const shortcutGroupsOk =
+    shortcutGroupsDiag.groupCount === 3 &&
+    shortcutGroupsDiag.titles.includes('탐색 및 검색') &&
+    shortcutGroupsDiag.titles.includes('탭 관리') &&
+    shortcutGroupsDiag.titles.includes('북마크');
+  await ovWc.executeJavaScript('document.querySelector(".shortcut-key")?.click()');
+  await waitForPaint(50);
+  await ovWc.executeJavaScript(`(() => {
+    const key = document.querySelector('.shortcut-key');
+    key?.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 't', ctrlKey: true, altKey: true, bubbles: true, cancelable: true
+    }));
+  })()`);
+  const shortcutEditOk = await waitForCondition(
+    async () =>
+      Boolean(
+        ctx.stateStore.getSettings().shortcutBindings.newTab === 'Ctrl+Alt+T' &&
+          (await ovWc.executeJavaScript(
+            '!document.querySelector(".shortcut-key.recording")'
+          ))
+      ),
+    1500
+  );
+  await waitForPaint(100);
+  mainInst.tabManager.handleAcceleratorInput(fakeEvent, {
+    type: 'keyDown',
+    key: 't',
+    control: true,
+    alt: true,
+    shift: false
+  } as unknown as Parameters<typeof mainInst.tabManager.handleAcceleratorInput>[1]);
+  const customShortcutActionOk = await waitForCondition(
+    () => mainInst.overlayMode === 'command-new',
+    1000
+  );
+  ctx.setOverlayMode(mainInst, 'settings-modal');
+  await waitForCondition(
+    async () =>
+      Boolean(await ovWc.executeJavaScript('document.querySelectorAll(".nav-item").length >= 10')),
+    1500
+  );
+  await ovWc.executeJavaScript(`(() => {
+    Array.from(document.querySelectorAll('.nav-item')).find((el) => el.textContent?.trim() === '단축키')?.click();
+  })()`);
+  await waitForCondition(
+    async () =>
+      Boolean(await ovWc.executeJavaScript('Boolean(document.querySelector(".shortcut-settings"))')),
+    1500
+  );
+  await ovWc.executeJavaScript(`(() => {
+    Array.from(document.querySelectorAll('.shortcut-settings .sp-btn')).find((el) => el.textContent?.includes('기본값 복원'))?.click();
+  })()`);
+  const shortcutRestoredOk = await waitForCondition(
+    () => ctx.stateStore.getSettings().shortcutBindings.newTab === 'Ctrl+T',
+    1000
+  );
+  const shortcutSettingsOk = shortcutEditOk && customShortcutActionOk && shortcutRestoredOk;
+  const shortcutDiag = shortcutSettingsOk
+    ? null
+    : {
+        shortcutEditOk,
+        customShortcutActionOk,
+        shortcutRestoredOk,
+        currentNewTabBinding: ctx.stateStore.getSettings().shortcutBindings.newTab,
+        overlayMode: mainInst.overlayMode
+      };
+
+  // Verify accent color live-sync across .shell-root and .overlay-theme-root
+  const previousAccent = ctx.stateStore.getSettings().theme.accentColor;
+  const probeAccent = '#30d158';
+  await ovWc.executeJavaScript(
+    `window.aphrodite.updateTheme({ accentColor: ${JSON.stringify(probeAccent)} })`
+  );
+  const accentAppliedOk = await waitForCondition(async () => {
+    const [shellAccent, overlayAccent] = await Promise.all([
+      shellWc.executeJavaScript(
+        'getComputedStyle(document.querySelector(".shell-root")).getPropertyValue("--user-accent").trim().toLowerCase()'
+      ),
+      ovWc.executeJavaScript(
+        'getComputedStyle(document.querySelector(".overlay-theme-root")).getPropertyValue("--user-accent").trim().toLowerCase()'
+      )
+    ]);
+    return shellAccent === probeAccent && overlayAccent === probeAccent;
+  }, 1500);
+  await ovWc.executeJavaScript(
+    `window.aphrodite.updateTheme({ accentColor: ${JSON.stringify(previousAccent)} })`
+  );
+  const accentRestoredOk = await waitForCondition(async () => {
+    const shellAccent = (await shellWc.executeJavaScript(
+      'getComputedStyle(document.querySelector(".shell-root")).getPropertyValue("--user-accent").trim().toLowerCase()'
+    )) as string;
+    return shellAccent === previousAccent.toLowerCase();
+  }, 1500);
+  const accentSyncOk = accentAppliedOk && accentRestoredOk;
+
+  ctx.setOverlayMode(mainInst, 'none');
+
+  const settingsModalOk =
+    openedViaHelperOk &&
+    settingsModalVisibleOk &&
+    zeroNativeSelectsOk &&
+    zeroNativeColorInputsOk &&
+    overlayCookieIpcOk &&
+    overlayShortcutCaptureIpcOk &&
+    shellRevealRejected &&
+    privacyUiOk &&
+    libraryUiOk &&
+    passwordUiOk &&
+    searchTooltipsOk &&
+    dropdownPortalAlignedOk &&
+    shortcutGroupsOk &&
+    shortcutSettingsOk &&
+    accentSyncOk;
+
+  // 4. Zen Floating Command Bar: TAB_CREATE empty URL, empty suggestions=0, ordering, direction, Ctrl+Enter AI Mode
+  const tabCountBeforeEmptyCreate = mainInst.tabManager.getTabs().length;
+  const emptyCreateResult = await shellWc.executeJavaScript('window.aphrodite.createTab("")');
+  const emptyCreateOpensCommandOk = await waitForCondition(
+    async () =>
+      Boolean(
+        emptyCreateResult === '' &&
+          mainInst.overlayMode === 'command-new' &&
+          mainInst.tabManager.getTabs().length === tabCountBeforeEmptyCreate &&
+          (await ovWc.executeJavaScript(`(() => {
+            const container = document.querySelector('[data-command-container]');
+            const input = document.querySelector('.command-input');
+            const items = document.querySelectorAll('[data-suggestion-item]').length;
+            return Boolean(container && input && items === 0);
+          })()`))
+      ),
+    1500
+  );
+
+  // Seed history for deterministic local site suggestion matching
+  ctx.stateStore.recordHistory({
+    url: 'https://github.com/aphrodite-browser',
+    title: 'Aphrodite Repository',
+    favicon: ''
+  });
+  ctx.broadcastAllInstances();
+
+  // Type query and check suggestions + direction/order attributes
+  await ovWc.executeJavaScript(`(() => {
+    const input = document.querySelector('.command-input');
+    if (input) {
+      input.value = 'github';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  })()`);
+  const suggestionsVisibleOk = await waitForCondition(
+    async () =>
+      Boolean(
+        await ovWc.executeJavaScript(
+          'document.querySelectorAll("[data-suggestion-group]").length >= 1 && document.querySelectorAll("[data-suggestion-item]").length >= 1'
+        )
+      ),
+    1800
+  );
+
+  const defaultCmdAttrs = (await ovWc.executeJavaScript(`(() => {
+    const c = document.querySelector('[data-command-container]');
+    return { dir: c?.getAttribute('data-command-direction'), order: c?.getAttribute('data-command-order') };
+  })()`)) as { dir?: string | null; order?: string | null };
+
+  ctx.stateStore.updateSettings({
+    commandDropdownDirection: 'up',
+    commandSuggestionOrder: 'sites-first'
+  });
+  ctx.broadcastAllInstances();
+  const flippedCmdAttrsOk = await waitForCondition(async () => {
+    const attrs = (await ovWc.executeJavaScript(`(() => {
+      const c = document.querySelector('[data-command-container]');
+      const groups = Array.from(document.querySelectorAll('[data-suggestion-group]')).map(el => el.getAttribute('data-suggestion-group'));
+      return {
+        dir: c?.getAttribute('data-command-direction'),
+        order: c?.getAttribute('data-command-order'),
+        groups
+      };
+    })()`)) as { dir?: string | null; order?: string | null; groups: string[] };
+    const orderRespected =
+      attrs.groups.length < 2 || attrs.groups[0] === 'sites';
+    return attrs.dir === 'up' && attrs.order === 'sites-first' && orderRespected;
+  }, 1500);
+
+  ctx.stateStore.updateSettings({
+    commandDropdownDirection: 'down',
+    commandSuggestionOrder: 'autocomplete-first'
+  });
+  ctx.broadcastAllInstances();
+
+  // Ctrl+Enter -> Google AI Mode (udm=50)
+  const expectedAiUrl = buildGoogleAiModeUrl('Smoke AI query');
+  await ovWc.executeJavaScript(`(() => {
+    const input = document.querySelector('.command-input');
+    if (input) {
+      input.value = 'Smoke AI query';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true
+      }));
+    }
+  })()`);
+  let openedGoogleAiUrl = '';
+  const googleAiShortcutOk = await waitForCondition(() => {
+    const tab = mainInst.tabManager.getTabs().find((t) =>
+      t.url.startsWith('https://www.google.com/search?udm=50&q=')
+    );
+    if (tab) {
+      openedGoogleAiUrl = tab.url;
+      return true;
+    }
+    return false;
+  }, 2000, 15);
+  ctx.setOverlayMode(mainInst, 'none');
+
+  const commandBarOk =
+    emptyCreateOpensCommandOk &&
+    suggestionsVisibleOk &&
+    defaultCmdAttrs.dir === 'down' &&
+    defaultCmdAttrs.order === 'autocomplete-first' &&
+    flippedCmdAttrsOk &&
+    googleAiShortcutOk;
+
+  // 5. Adblock scriptlet & URL helper check
   const ytBundle = ctx.blockerService.getSyncScriptletsForUrl(
     'https://www.youtube.com/watch?v=test'
   );
@@ -477,7 +2783,6 @@ export async function runSmokeSuite(
       buildGoogleAiModeUrl('hello AI') ===
         'https://www.google.com/search?udm=50&q=hello%20AI'
   );
-
   const adblockOk = Boolean(
     ytBundle.css.length > 0 &&
       ytBundle.script.includes('mutedByShield') &&
@@ -485,86 +2790,33 @@ export async function runSmokeSuite(
       whitelistedSubframeBundle.script === ''
   );
 
-  // 4. Phase 4 Tab Sleep & Wake check (preserving mute & zoom state)
+  // 6. Tab Sleep & Wake check (preserving mute & zoom state)
   const bgTabId = await mainInst.tabManager.createTab('about:blank', false);
-  for (let i = 0; i < 40; i += 1) {
-    if (!mainInst.tabManager.getTabState(bgTabId)?.isLoading) break;
-    await new Promise((r) => setTimeout(r, 25));
-  }
+  await waitForCondition(() => !mainInst.tabManager.getTabState(bgTabId)?.isLoading, 1000);
   mainInst.tabManager.switchTab(bgTabId);
   mainInst.tabManager.toggleMuteTab(bgTabId);
   mainInst.tabManager.adjustActiveZoom('in');
-  mainInst.tabManager.switchTab(settingsTabId);
+  mainInst.tabManager.switchTab(createdTabId);
   const slept = mainInst.tabManager.sleepTab(bgTabId);
   const sleptState = mainInst.tabManager.getTabState(bgTabId);
   const sleepOk = Boolean(
     slept && sleptState?.isSleeping === true && sleptState.isMuted === true && sleptState.zoomFactor > 1.05
   );
   mainInst.tabManager.switchTab(bgTabId);
-  for (let i = 0; i < 40; i += 1) {
+  const wakeOk = await waitForCondition(() => {
     const wc = mainInst.tabManager.getTabWebContents(bgTabId);
-    if (
+    return Boolean(
       mainInst.tabManager.getTabState(bgTabId)?.isSleeping === false &&
-      wc?.isAudioMuted() === true &&
-      Math.abs((wc?.getZoomFactor() ?? 1) - 1.1) < 0.05
-    ) {
-      break;
-    }
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  const wokeWc = mainInst.tabManager.getTabWebContents(bgTabId);
-  const wakeOk = Boolean(
-    mainInst.tabManager.getTabState(bgTabId)?.isSleeping === false &&
-      wokeWc?.isAudioMuted() === true &&
-      Math.abs((wokeWc?.getZoomFactor() ?? 1) - 1.1) < 0.05
-  );
+        wc?.isAudioMuted() === true &&
+        Math.abs((wc?.getZoomFactor() ?? 1) - 1.1) < 0.05
+    );
+  }, 1500);
 
-  await mainInst.tabManager.closeTab(bgTabId);
-  await mainInst.tabManager.closeTab(settingsTabId);
-  await mainInst.tabManager.closeTab(createdTabId);
-
-  // 5. Real DOM shortcut & essential tile click verification
-  const countBeforeClick = mainInst.tabManager.getTabs().length;
-  let domInfo = { hasNewTabTile: false, hasEssentialTile: false };
-  for (let i = 0; i < 40; i += 1) {
-    domInfo = (await mainInst.windowManager.win.webContents.executeJavaScript(`(() => {
-      const nt = document.querySelector('.newtab-tile');
-      const et = document.querySelector('.essential-tile');
-      return { hasNewTabTile: Boolean(nt), hasEssentialTile: Boolean(et) };
-    })()`)) as { hasNewTabTile: boolean; hasEssentialTile: boolean };
-    if (domInfo.hasNewTabTile && domInfo.hasEssentialTile) break;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-
-  await mainInst.windowManager.win.webContents.executeJavaScript(
-    `document.querySelector('.newtab-tile')?.click()`
-  );
-  for (let i = 0; i < 30; i += 1) {
-    if (mainInst.tabManager.getTabs().length >= countBeforeClick + 1) break;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  const countAfterNewTabTile = mainInst.tabManager.getTabs().length;
-
-  await mainInst.windowManager.win.webContents.executeJavaScript(
-    `document.querySelectorAll('.essential-tile')[1]?.click()`
-  );
-  for (let i = 0; i < 30; i += 1) {
-    if (mainInst.tabManager.getTabs().length >= countBeforeClick + 2) break;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  const countAfterEssentialTile = mainInst.tabManager.getTabs().length;
-
-  const shortcutClickOk =
-    domInfo.hasNewTabTile &&
-    domInfo.hasEssentialTile &&
-    countAfterNewTabTile === countBeforeClick + 1 &&
-    countAfterEssentialTile === countBeforeClick + 2;
-
-  for (const t of mainInst.tabManager.getTabs()) {
+  for (const t of [...mainInst.tabManager.getTabs()]) {
     await mainInst.tabManager.closeTab(t.id);
   }
 
-  // 5b. Session restore keeps inactive tabs unloaded to avoid a startup storm.
+  // 7. Session restore keeps inactive tabs unloaded
   ctx.stateStore.saveSessionSnapshot({
     tabs: [
       {
@@ -600,11 +2852,11 @@ export async function runSmokeSuite(
   ctx.stateStore.updateSettings({ restoreSessionOnStartup: false });
   const sessionDisableOk = ctx.stateStore.getSessionSnapshot().tabs.length === 0;
   ctx.stateStore.updateSettings({ restoreSessionOnStartup: true });
-  for (const tab of restoredTabs) {
+  for (const tab of [...restoredTabs]) {
     await mainInst.tabManager.closeTab(tab.id);
   }
 
-  // 6. Phase 4 Async DPAPI Vault, Bookmarks, History & Backup JSON check
+  // 8. Async DPAPI Vault, Bookmarks, History, Cookies & Backup JSON
   let vaultOk = true;
   if (await safeStorage.isAsyncEncryptionAvailable()) {
     let saved = false;
@@ -612,11 +2864,7 @@ export async function runSmokeSuite(
     let revealedPassword: string | null = null;
     let deleted = false;
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      saved = await ctx.passwordVault.saveCredential(
-        'https://example.com/login',
-        'tester',
-        's3cr3t!'
-      );
+      saved = await ctx.passwordVault.saveCredential('https://example.com/login', 'tester', 's3cr3t!');
       const dec = ctx.passwordVault
         .listMetadata()
         .find((m) => m.origin === 'https://example.com' && m.username === 'tester');
@@ -655,9 +2903,9 @@ export async function runSmokeSuite(
     url: 'https://example.com/folder-item',
     folderId
   });
-  const folderBookmark = ctx.stateStore.getBookmarks().find(
-    (bookmark) => bookmark.url === 'https://example.com/folder-item'
-  );
+  const folderBookmark = ctx.stateStore
+    .getBookmarks()
+    .find((bookmark) => bookmark.url === 'https://example.com/folder-item');
   const bookmarkUpdated = folderBookmark
     ? ctx.stateStore.updateBookmark(folderBookmark.id, {
         title: 'Renamed item',
@@ -665,9 +2913,9 @@ export async function runSmokeSuite(
         folderId
       })
     : false;
-  const updatedBookmark = ctx.stateStore.getBookmarks().find(
-    (bookmark) => bookmark.url === 'https://example.com/folder-item'
-  );
+  const updatedBookmark = ctx.stateStore
+    .getBookmarks()
+    .find((bookmark) => bookmark.url === 'https://example.com/folder-item');
   const folderExport = ctx.stateStore.exportBookmarksToNetscapeHtml();
   const bookmarksManaged = Boolean(
     folderId &&
@@ -686,7 +2934,8 @@ export async function runSmokeSuite(
   ctx.stateStore.updateHistoryMetadata({ url: 'https://example.com/visit', title: 'Renamed visit' });
   const metadataUpdated = ctx.stateStore.getHistory()[0];
   const historyMetadataOk = Boolean(
-    firstVisit && metadataUpdated &&
+    firstVisit &&
+      metadataUpdated &&
       ctx.stateStore.getHistory().length === 1 &&
       metadataUpdated.title === 'Renamed visit' &&
       metadataUpdated.visitedAt === firstVisit.visitedAt
@@ -713,22 +2962,16 @@ export async function runSmokeSuite(
   const cookieSitesAfter = await ctx.siteDataManager.listCookieSites();
   const siteDataOk = cookiesListed && !cookieSitesAfter.some((site) => site.domain === 'example.com');
 
-  // 7. Multi-window (Normal + Incognito) isolation check
+  // 9. Multi-window (Normal + Incognito) & HID isolation
   const normalInst2 = await ctx.createBrowserInstance(false);
   const incognitoInst = await ctx.createBrowserInstance(true);
   const multiWindowOk = Boolean(
     !normalInst2.isIncognito &&
       incognitoInst.isIncognito &&
-      (await normalInst2.windowManager.win.webContents.executeJavaScript(
-        'Boolean(window.aphrodite)'
-      )) &&
-      (await incognitoInst.windowManager.win.webContents.executeJavaScript(
-        'Boolean(window.aphrodite)'
-      ))
+      (await normalInst2.windowManager.win.webContents.executeJavaScript('Boolean(window.aphrodite)')) &&
+      (await incognitoInst.windowManager.win.webContents.executeJavaScript('Boolean(window.aphrodite)'))
   );
 
-  // Exercise the real Session select-hid-device listener with synthetic device
-  // metadata: no physical keyboard is needed to verify request ownership.
   const emitHidRequest = (inst: BrowserInstance, tabId: string, deviceId: string) => {
     const wc = inst.tabManager.getTabWebContents(tabId);
     if (!wc) throw new Error('Missing WebContents for synthetic HID request');
@@ -778,15 +3021,13 @@ export async function runSmokeSuite(
   const firstPending = ctx.webDeviceBridge.getPendingSelection(mainInst.id);
   const firstRequestId = firstPending?.requestId;
   const wrongOwnerRejected = Boolean(
-    firstRequestId &&
-      !ctx.webDeviceBridge.resolvePending(normalInst2.id, firstRequestId, 'smoke-hid-a')
+    firstRequestId && !ctx.webDeviceBridge.resolvePending(normalInst2.id, firstRequestId, 'smoke-hid-a')
   );
   const staleRequestRejected = Boolean(
     firstRequestId && !ctx.webDeviceBridge.resolvePending(mainInst.id, 'stale-request', 'smoke-hid-a')
   );
   const firstResolved = Boolean(
-    firstRequestId &&
-      ctx.webDeviceBridge.resolvePending(mainInst.id, firstRequestId, 'smoke-hid-a')
+    firstRequestId && ctx.webDeviceBridge.resolvePending(mainInst.id, firstRequestId, 'smoke-hid-a')
   );
   const firstDeviceOk = Boolean(
     firstPending &&
@@ -806,14 +3047,12 @@ export async function runSmokeSuite(
   normalInst2.windowManager.win.close();
   await normalWindowClosed;
   const unrelatedClosePreservedRequest = Boolean(
-    secondRequestId &&
-      ctx.webDeviceBridge.getPendingSelection(mainInst.id)?.requestId === secondRequestId
+    secondRequestId && ctx.webDeviceBridge.getPendingSelection(mainInst.id)?.requestId === secondRequestId
   );
   const secondResolved = Boolean(
     secondRequestId && ctx.webDeviceBridge.resolvePending(mainInst.id, secondRequestId, null)
   );
-  const secondDeviceOk =
-    unrelatedClosePreservedRequest && secondResolved && secondRequest.completed;
+  const secondDeviceOk = unrelatedClosePreservedRequest && secondResolved && secondRequest.completed;
 
   const incognitoRequest = emitHidRequest(incognitoInst, incognitoDeviceTabId, 'smoke-hid-private');
   const incognitoPending = ctx.webDeviceBridge.getPendingSelection(incognitoInst.id);
@@ -844,182 +3083,216 @@ export async function runSmokeSuite(
       incognitoGrantRemoved
   );
   const deviceIsolationOk = firstDeviceOk && secondDeviceOk && incognitoCleanupOk;
-  if (!deviceIsolationOk) {
-    console.error('[Smoke] Device isolation details:', {
-      firstDeviceOk,
-      secondDeviceOk,
-      incognitoCleanupOk,
-      firstPending: Boolean(firstPending),
-      wrongOwnerRejected,
-      staleRequestRejected,
-      firstResolved,
-      firstCompleted: firstRequest.completed,
-      firstSelected: firstRequest.selectedId,
-      unrelatedClosePreservedRequest,
-      secondResolved,
-      secondCompleted: secondRequest.completed,
-      incognitoResolved,
-      incognitoCompleted: incognitoRequest.completed,
-      incognitoSelected: incognitoRequest.selectedId,
-      incognitoGrantPresent,
-      incognitoGrantRemoved,
-      incognitoOrigin: incognitoPending?.origin
-    });
-  }
-
   await mainInst.tabManager.closeTab(deviceTabId);
-  for (const tab of mainInst.tabManager.getTabs()) {
-    await mainInst.tabManager.closeTab(tab.id);
-  }
 
-  let newTabSearchModesOk = false;
-  for (let i = 0; i < 40; i += 1) {
-    newTabSearchModesOk = Boolean(await mainInst.windowManager.win.webContents.executeJavaScript(`(() => {
-      const modes = document.querySelector('.newtab-search-modes');
-      const buttons = Array.from(document.querySelectorAll('.newtab-search-modes .seg-btn'));
-      const aiButton = buttons.find((el) => el.textContent?.includes('Google AI'));
-      aiButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      const input = document.querySelector('.newtab-search-input');
-      return Boolean(modes && input?.getAttribute('placeholder') === 'Google AI 모드에 질문하기');
-    })()`));
-    if (newTabSearchModesOk) break;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  await mainInst.windowManager.win.webContents.executeJavaScript(`(() => {
-    const buttons = Array.from(document.querySelectorAll('.newtab-search-modes .seg-btn'));
-    buttons.find((el) => el.textContent?.trim() === 'Gemini')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-  })()`);
-  await new Promise((r) => setTimeout(r, 100));
-  newTabSearchModesOk = newTabSearchModesOk && Boolean(
-    await mainInst.windowManager.win.webContents.executeJavaScript(
-      'document.querySelector(".newtab-search-input")?.getAttribute("placeholder") === "Gemini에 질문하기"'
-    )
-  );
-
-  const previousGeminiIntegration = ctx.stateStore.getSettings().geminiIntegrationMode;
-  ctx.stateStore.updateSettings({ geminiIntegrationMode: 'api' });
-  ctx.broadcastAllInstances();
-  await mainInst.windowManager.win.webContents.executeJavaScript(
-    'window.aphrodite.openOverlay("command-new")'
-  );
-  await new Promise((r) => setTimeout(r, 150));
-  const commandSearchUiOk = Boolean(
-    await mainInst.viewCoordinator.overlayView.webContents.executeJavaScript(`(() => {
-      const modes = document.querySelector('.command-mode-row');
-      const shortcuts = document.querySelector('.command-shortcuts');
-      return Boolean(modes && shortcuts?.textContent?.includes('Ctrl+Enter') && shortcuts.textContent.includes('Shift+Enter'));
-    })()`)
-  );
-  await mainInst.viewCoordinator.overlayView.webContents.executeJavaScript(`(() => {
-    const input = document.querySelector('.command-input');
-    if (input) {
-      input.value = 'Smoke Gemini question';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      input.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'Enter', shiftKey: true, bubbles: true, cancelable: true
-      }));
-    }
-  })()`);
-  let geminiShortcutOk = false;
-  for (let i = 0; i < 40; i += 1) {
-    geminiShortcutOk = Boolean(
-      await mainInst.viewCoordinator.overlayView.webContents.executeJavaScript(
-        `(() => {
-          const text = document.querySelector(".gemini-answer-error")?.textContent ?? "";
-          return text.includes("API 키") && !text.includes("Error invoking remote method");
-        })()`
-      )
-    );
-    if (geminiShortcutOk) break;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  geminiShortcutOk = geminiShortcutOk && mainInst.tabManager.getTabs().length === 0;
-  await mainInst.viewCoordinator.overlayView.webContents.executeJavaScript(
-    'window.aphrodite.closeOverlay()'
-  );
-  ctx.stateStore.updateSettings({ geminiIntegrationMode: previousGeminiIntegration });
-
+  // 10. Shortcut helper checks & window drag regions
   const plusShortcutOk =
     shortcutFromKeyboardEvent({ key: '+', ctrlKey: true }) === 'Ctrl+Plus' &&
     normalizeShortcut('Ctrl+Plus') === 'Ctrl+Plus';
   const dedupedBindings = sanitizeShortcutBindings({ newTab: 'Ctrl+L', addressBar: 'Ctrl+L' });
   const shortcutDedupOk = dedupedBindings.newTab !== dedupedBindings.addressBar;
 
-  const shellRevealRejected = Boolean(
-    await mainInst.windowManager.win.webContents.executeJavaScript(
-      `window.aphrodite.revealSavedCredential('fake-id').then(() => false, () => true)`
-    )
+  const dragRegionsOk = Boolean(
+    await shellWc.executeJavaScript(`(() => {
+      const topBar = document.querySelector('.top-bar');
+      const button = topBar?.querySelector('button');
+      return Boolean(
+        topBar &&
+        button &&
+        getComputedStyle(topBar).getPropertyValue('-webkit-app-region') === 'drag' &&
+        getComputedStyle(button).getPropertyValue('-webkit-app-region') === 'no-drag'
+      );
+    })()`)
   );
 
-  const prevSidebarMode = ctx.stateStore.getSettings().sidebarMode;
-  ctx.stateStore.updateSettings({ sidebarMode: 'compact' });
-  ctx.setOverlayMode(mainInst, 'hover-sidebar');
-  await new Promise((r) => setTimeout(r, 80));
-  ctx.cycleSidebarMode(mainInst);
-  let hoverOverlayClearedOk = false;
-  for (let i = 0; i < 20; i += 1) {
-    hoverOverlayClearedOk = Boolean(
-      await mainInst.viewCoordinator.overlayView.webContents.executeJavaScript(
-        '!document.querySelector(".hover-drawer")'
-      )
-    );
-    if (hoverOverlayClearedOk) break;
-    await new Promise((r) => setTimeout(r, 25));
-  }
-  ctx.stateStore.updateSettings({ sidebarMode: prevSidebarMode });
+  const shellLoadedOk = Boolean(
+    await shellWc.executeJavaScript(
+      'Boolean(window.aphrodite && document.getElementById("app")?.children.length > 0)'
+    )
+  );
+  const dockLoadedOk = Boolean(
+    await dockWc.executeJavaScript('Boolean(window.aphrodite)')
+  );
+  const overlayLoadedOk = Boolean(
+    await ovWc.executeJavaScript('Boolean(window.aphrodite)')
+  );
 
-  if (!newTabSearchModesOk || !commandSearchUiOk || !geminiShortcutOk || !mediaPermissionSplitOk) {
-    console.error('[Smoke] Search customization details:', {
-      newTabSearchModesOk,
-      commandSearchUiOk,
-      geminiShortcutOk,
-      mediaPermissionSplitOk,
+  const checkMap: Record<string, boolean> = {
+    shellLoadedOk,
+    dockLoadedOk,
+    overlayLoadedOk,
+    defaultsOk,
+    noSidebarToggleBtnOk,
+    portalRootsOk,
+    migrationV6Ok,
+    unfocusedFallbackOk,
+    zeroTabGuardOk,
+    zeroTabSafariTopBarOk,
+    zeroTabInstantTypeSearchOk,
+    zeroTabOpenTabSyncFocusOk,
+    zeroTabClockOk,
+    clockCenteredOk,
+    clockOccludedOnModalOk,
+    clockFormatOk,
+    overlayAttrsOk,
+    fullscreenOk,
+    tabAttached,
+    fullWidthExpandedOk,
+    dockExpandedBoundsOk,
+    activeSafariPillOk,
+    plainMonogramFallbackOk,
+    loadingLifecycleOk,
+    sidebarPositionOk,
+    uiDensityOk,
+    scrollHysteresisOk,
+    topNotchTriggerOk,
+    alwaysOnDockWhileCollapsedOk,
+    caelestiaNotchOk,
+    notchToSettingsZeroJumpOk,
+    blurAutoDismissOk,
+    caelestiaScrollAndBlurOk,
+    dockCapsuleOption3Ok,
+    dockNewTabPositionOk,
+    dockHoverPreviewOk,
+    dockHoverResetOnFullOverlayOk,
+    alwaysShowTabCloseButtonsOk,
+    sidebarCycleOk,
+    overlayPersistenceOk,
+    duplicateOk,
+    reopenOk,
+    shiftDuplicateOk,
+    numericShortcutsOk,
+    perSiteZoomOk,
+    defaultZoomOk,
+    mediaPermissionSplitOk,
+    settingsModalOk,
+    dropdownPortalAlignedOk,
+    shortcutGroupsOk,
+    commandBarOk,
+    adblockOk,
+    searchUrlsOk,
+    sleepOk,
+    wakeOk,
+    sessionRestoreOk,
+    sessionDisableOk,
+    vaultOk,
+    storageOk,
+    bookmarksManaged,
+    historyRangeOk,
+    siteDataOk,
+    multiWindowOk,
+    deviceIsolationOk,
+    plusShortcutOk,
+    shortcutDedupOk,
+    dragRegionsOk
+  };
+
+  const screenshotDir = process.env.APHRODITE_SMOKE_SCREENSHOT_DIR?.trim();
+  if (screenshotDir) {
+    await captureSmokeScreenshots(ctx, mainInst, screenshotDir, fixtureServer.baseUrl);
+  }
+  await fixtureServer.close();
+
+  const failedChecks = Object.entries(checkMap).filter(([, ok]) => !ok);
+  if (failedChecks.length > 0) {
+    console.error('[Smoke] Failed checks:', failedChecks.map(([k]) => k));
+    console.error('[Smoke] Diagnostics:', JSON.stringify({
+      initialSettings: {
+        material: initialSettings.theme.material,
+        sidebarMode: initialSettings.sidebarMode,
+        dockNewTabPosition: initialSettings.theme.dockNewTabPosition,
+        glassOpacity: initialSettings.theme.glassOpacity
+      },
+      noSidebarToggleBtnOk,
+      portalRoots: { shellPortalOk, dockPortalOk, overlayPortalOk },
+      migrationV6: { migrationV6Ok, migrationDiag },
+      unfocusedFallback: windowFocusedDiag,
+      zeroTabGuard: zeroTabDomDiag,
+      zeroTabSafariDiag,
+      zeroTabInstantTypeSearch: {
+        zeroTabStandbyReadyOk,
+        zeroTabStandbyDiag,
+        zeroTabInstantTriggeredOk,
+        zeroTabInstantTriggeredDiag,
+        zeroTabStandbyResetOk,
+        zeroTabStandbyResetDiag,
+        zeroTabOpenTabSyncFocusOk,
+        zeroTabOpenTabSyncFocusDiag
+      },
+      activeSafariDiag,
+      clock: {
+        clockCenterDiag,
+        clockOccludedWhenOpen,
+        clockVisibleWhenClosed,
+        clockAfterCloseDiag,
+        mainOverlayModeAfterClose: mainInst.overlayMode
+      },
+      dock: {
+        dockExpandedBoundsDiag,
+        alwaysOnDockDiag,
+        dockCapsuleDiag,
+        dockNewTabPosDiag,
+        dockHoverPreviewDiag,
+        dockHoverResetDiag,
+        alwaysShowTabCloseDiag,
+        plainMonogramDiag,
+        sidebarCycleOk
+      },
+      caelestiaScrollAndBlur: {
+        scrollHysteresisDiag,
+        topNotchTriggerDiag,
+        caelestiaNotchDiag,
+        notchToSettingsDiag,
+        blurDismissDiag
+      },
+      overlayPersistence: {
+        zOrderAfterSwitch1,
+        zOrderAfterSwitch2,
+        dockCapsuleOption3Ok,
+        dockNewTabPositionOk,
+        dockHoverPreviewOk,
+        sidebarCycleOk
+      },
+      settingsModal: {
+        openedViaHelperOk,
+        settingsModalVisibleOk,
+        zeroNativeSelectsOk,
+        zeroNativeColorInputsOk,
+        overlayCookieIpcOk,
+        overlayShortcutCaptureIpcOk,
+        shellRevealRejected,
+        privacyUiOk,
+        libraryUiOk,
+        passwordUiOk,
+        searchTooltipsOk,
+        searchDiag,
+        dropdownPortalAlignedOk,
+        sidebarLeftBeforeDropdown,
+        dropdownAlignDiag,
+        dropdownOptionClicked,
+        dropdownSelectedAndClosed,
+        shortcutGroupsOk,
+        shortcutGroupsDiag,
+        shortcutSettingsOk,
+        shortcutDiag,
+        accentSyncOk
+      },
+      commandBar: {
+        emptyCreateOpensCommandOk,
+        suggestionsVisibleOk,
+        defaultCmdAttrs,
+        flippedCmdAttrsOk,
+        googleAiShortcutOk,
+        expectedAiUrl,
+        openedGoogleAiUrl
+      },
       mediaPermStates,
-      plusShortcutOk,
-      shortcutDedupOk,
-      shellRevealRejected,
-      hoverOverlayClearedOk,
-      tabCount: mainInst.tabManager.getTabs().length,
-      overlayText: await mainInst.viewCoordinator.overlayView.webContents.executeJavaScript(
-        'document.querySelector(".command-card")?.textContent'
-      )
-    });
-  }
-
-  const dragRegionsOk = Boolean(await mainInst.windowManager.win.webContents.executeJavaScript(`(() => {
-    const right = document.querySelector('.top-right');
-    const button = right?.querySelector('button');
-    return right && button &&
-      getComputedStyle(right).getPropertyValue('-webkit-app-region') === 'drag' &&
-      getComputedStyle(button).getPropertyValue('-webkit-app-region') === 'no-drag';
-  })()`));
-
-  const checks = await Promise.all([
-    mainInst.windowManager.win.webContents.executeJavaScript(
-      'Boolean(window.aphrodite && document.getElementById("app")?.children.length > 0 && document.querySelector(".background-stage"))'
-    ),
-    mainInst.viewCoordinator.overlayView.webContents.executeJavaScript('Boolean(window.aphrodite)'),
-    Promise.resolve(welcomeOk),
-    Promise.resolve(overlayAttrsOk),
-    Promise.resolve(fullscreenOk),
-    Promise.resolve(tabAttached),
-    Promise.resolve(loadingLifecycleOk && loadingMorphOk && loadingResetOk && sidebarPreviewOk),
-    Promise.resolve(duplicateOk && reopenOk && shiftDuplicateOk && numericShortcutsOk),
-    Promise.resolve(perSiteZoomOk && mediaPermissionSplitOk),
-    Promise.resolve(settingsLiveSyncOk && settingsExtendedUiOk && plusShortcutOk && shortcutDedupOk),
-    Promise.resolve(bookmarksManaged && historyRangeOk && siteDataOk),
-    Promise.resolve(adblockOk && searchUrlsOk),
-    Promise.resolve(sleepOk && wakeOk),
-    Promise.resolve(shortcutClickOk),
-    Promise.resolve(sessionRestoreOk && sessionDisableOk),
-    Promise.resolve(vaultOk && storageOk && shellRevealRejected),
-    Promise.resolve(multiWindowOk && hoverOverlayClearedOk),
-    Promise.resolve(deviceIsolationOk),
-    Promise.resolve(dragRegionsOk && newTabSearchModesOk && commandSearchUiOk && geminiShortcutOk)
-  ]);
-
-  if (!checks.every(Boolean)) {
-    console.error('APHRODITE_SMOKE_FAILED', checks);
+      sidebarBounds: {
+        rightSidebarOk,
+        leftSidebarRestoredOk
+      }
+    }, null, 2));
+    console.error('APHRODITE_SMOKE_FAILED', failedChecks.map(([k]) => k));
     app.exit(1);
     return;
   }

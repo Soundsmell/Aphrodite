@@ -50,8 +50,7 @@ export default defineConfig({
       rollupOptions: {
         input: {
           shell: resolve(__dirname, 'src/renderer/shell/index.html'),
-          overlay: resolve(__dirname, 'src/renderer/overlay/index.html'),
-          settings: resolve(__dirname, 'src/renderer/settings/index.html')
+          overlay: resolve(__dirname, 'src/renderer/overlay/index.html')
         }
       }
     }

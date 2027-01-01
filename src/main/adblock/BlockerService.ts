@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app, net, session } from 'electron';
 import { ElectronBlocker, fromElectronDetails } from '@ghostery/adblocker-electron';
+import type { BrowserSettings } from '@shared/types/settings';
 import { getHostname } from '@shared/utils/url';
 import type { LocalStateStore } from '../storage/LocalStateStore';
 import {
@@ -30,8 +31,38 @@ const LOGIN_FLOW_HOSTS = new Set([
   'logins.daum.net'
 ]);
 
+function fastHostname(url: string): string | null {
+  let start: number;
+  if (url.startsWith('https://')) {
+    start = 8;
+  } else if (url.startsWith('http://')) {
+    start = 7;
+  } else if (url.startsWith('wss://')) {
+    start = 6;
+  } else if (url.startsWith('ws://')) {
+    start = 5;
+  } else {
+    return null;
+  }
+
+  const len = url.length;
+  let end = len;
+  for (let i = start; i < len; i += 1) {
+    const ch = url.charCodeAt(i);
+    if (ch === 47 /* / */ || ch === 58 /* : */ || ch === 63 /* ? */ || ch === 35 /* # */) {
+      end = i;
+      break;
+    }
+    if (ch === 64 /* @ */ || ch === 91 /* [ */) {
+      return getHostname(url);
+    }
+  }
+  if (end <= start) return null;
+  return url.slice(start, end).toLowerCase();
+}
+
 function isLoginFlowUrl(url: string): boolean {
-  const host = getHostname(url);
+  const host = fastHostname(url);
   return Boolean(host && LOGIN_FLOW_HOSTS.has(host));
 }
 
@@ -47,7 +78,13 @@ export class BlockerService {
   private blockedCount = 0;
   private engineReady = false;
   private updating = false;
+  private engineGeneration = 0;
   private statsBroadcastTimer: NodeJS.Timeout | null = null;
+
+  private cachedAdblockEnabled = true;
+  private cachedYoutubeScriptletEnabled = true;
+  private cachedWhitelist = new Set<string>();
+  private lastSettingsRef: BrowserSettings | null = null;
 
   constructor(
     private readonly stateStore: LocalStateStore,
@@ -56,6 +93,21 @@ export class BlockerService {
     private readonly onStateChange: () => void
   ) {
     this.cachePath = path.join(app.getPath('userData'), 'adblock-engine.bin');
+    this.syncSettings();
+  }
+
+  syncSettings(): void {
+    const settings = this.stateStore.getSettings();
+    this.lastSettingsRef = settings;
+    this.cachedAdblockEnabled = settings.adblockEnabled;
+    this.cachedYoutubeScriptletEnabled = settings.youtubeScriptletEnabled;
+    this.cachedWhitelist = new Set(settings.adblockWhitelist.map((host) => host.toLowerCase()));
+  }
+
+  private ensureSettingsSynced(): void {
+    if (this.stateStore.getSettings() !== this.lastSettingsRef) {
+      this.syncSettings();
+    }
   }
 
   getBlockedCount(): number {
@@ -83,30 +135,52 @@ export class BlockerService {
   }
 
   initialize(): void {
-    // 1. Synchronously load instant core engine so blocking works from millisecond 0
+    this.syncSettings();
+    // 1. Synchronously parse tiny instant core engine so blocking works from millisecond 0
+    // without blocking cold startup on disk reads or large binary deserialization.
     try {
-      if (fs.existsSync(this.cachePath)) {
-        const bytes = fs.readFileSync(this.cachePath);
-        this.blocker = ElectronBlocker.deserialize(new Uint8Array(bytes));
-      } else {
-        this.blocker = ElectronBlocker.parse(CORE_NETWORK_RULES, {
-          loadCosmeticFilters: false,
-          loadNetworkFilters: true,
-          enableMutationObserver: false
-        });
-      }
-      this.engineReady = true;
-    } catch (err) {
-      console.warn('[BlockerService] Failed to parse initial adblock rules:', err);
       this.blocker = ElectronBlocker.parse(CORE_NETWORK_RULES, {
         loadCosmeticFilters: false,
         loadNetworkFilters: true,
         enableMutationObserver: false
       });
       this.engineReady = true;
+    } catch (err) {
+      console.warn('[BlockerService] Failed to parse core adblock rules:', err);
+      this.blocker = null;
+      this.engineReady = false;
     }
 
     this.attachToSession(session.defaultSession);
+  }
+
+  /**
+   * Asynchronously upgrade from `CORE_NETWORK_RULES` to the cached full engine
+   * (`adblock-engine.bin`) in the background after the window is already visible.
+   */
+  async loadCachedEngineAsync(): Promise<void> {
+    const gen = this.engineGeneration;
+    let bytes: Buffer;
+    try {
+      bytes = await fs.promises.readFile(this.cachePath);
+    } catch (err: unknown) {
+      const code = (err as { code?: string } | null)?.code;
+      if (code !== 'ENOENT') {
+        console.warn('[BlockerService] Failed to read cached adblock engine:', err);
+      }
+      return;
+    }
+
+    try {
+      const deserialized = ElectronBlocker.deserialize(new Uint8Array(bytes));
+      if (this.engineGeneration === gen && !this.updating) {
+        this.blocker = deserialized;
+        this.engineReady = true;
+        this.onStateChange();
+      }
+    } catch (err) {
+      console.warn('[BlockerService] Failed to deserialize cached adblock engine:', err);
+    }
   }
 
   attachToSession(ses: Electron.Session): void {
@@ -116,134 +190,143 @@ export class BlockerService {
   }
 
   private attachSessionHooks(ses: Electron.Session): void {
-    ses.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
-      if (!this.blocker || !this.stateStore.getSettings().adblockEnabled) {
-        callback({});
-        return;
-      }
-
-      if (typeof details.webContentsId === 'number' && this.isUiWebContents(details.webContentsId)) {
-        callback({});
-        return;
-      }
-
-      const url = details.url || '';
-      if (
-        url.startsWith('chrome-extension://') ||
-        url.startsWith('aphrodite-media://') ||
-        url.startsWith('devtools://') ||
-        url.startsWith('file://')
-      ) {
-        callback({});
-        return;
-      }
-
-      if (details.resourceType === 'mainFrame' || isLoginFlowUrl(url)) {
-        callback({});
-        return;
-      }
-
-      const pageUrl =
-        (typeof details.webContentsId === 'number'
-          ? this.resolveTabUrl(details.webContentsId)
-          : undefined) ||
-        details.referrer ||
-        url;
-
-      if (this.isUrlWhitelisted(pageUrl)) {
-        callback({});
-        return;
-      }
-
-      try {
-        const req = fromElectronDetails(details);
-        if (this.blocker.config.guessRequestTypeFromUrl && req.type === 'other') {
-          req.guessTypeOfRequest();
-        }
-        const { redirect, match } = this.blocker.match(req);
-        if (redirect) {
-          this.bumpBlockedCount();
-          callback({ redirectURL: redirect.dataUrl });
-          return;
-        }
-        if (match) {
-          this.bumpBlockedCount();
-          callback({ cancel: true });
-          return;
-        }
-      } catch {
-        // Never break web requests on parser edge cases
-      }
-
-      callback({});
-    });
-
-    ses.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, (details, callback) => {
-      if (!this.blocker || !this.stateStore.getSettings().adblockEnabled) {
-        callback({});
-        return;
-      }
-
-      if (typeof details.webContentsId === 'number' && this.isUiWebContents(details.webContentsId)) {
-        callback({});
-        return;
-      }
-
-      if (
-        (details.resourceType !== 'mainFrame' && details.resourceType !== 'subFrame') ||
-        isLoginFlowUrl(details.url)
-      ) {
-        callback({});
-        return;
-      }
-
-      const pageUrl =
-        (typeof details.webContentsId === 'number'
-          ? this.resolveTabUrl(details.webContentsId)
-          : undefined) || details.url;
-
-      if (this.isUrlWhitelisted(pageUrl)) {
-        callback({});
-        return;
-      }
-
-      try {
-        const rawCsp = this.blocker.getCSPDirectives(fromElectronDetails(details));
-        if (!rawCsp) {
+    ses.webRequest.onBeforeRequest(
+      { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'] },
+      (details, callback) => {
+        this.ensureSettingsSynced();
+        const blocker = this.blocker;
+        if (!blocker || !this.cachedAdblockEnabled) {
           callback({});
           return;
         }
-        const policies = rawCsp.split(';').map((csp) => csp.trim());
-        const responseHeaders = { ...(details.responseHeaders ?? {}) };
-        for (const [name, values] of Object.entries(responseHeaders)) {
-          if (name.toLowerCase() === 'content-security-policy') {
-            policies.push(...values);
-            delete responseHeaders[name];
+
+        if (details.resourceType === 'mainFrame') {
+          callback({});
+          return;
+        }
+
+        if (typeof details.webContentsId === 'number' && this.isUiWebContents(details.webContentsId)) {
+          callback({});
+          return;
+        }
+
+        const url = details.url;
+        if (!url || isLoginFlowUrl(url)) {
+          callback({});
+          return;
+        }
+
+        if (this.cachedWhitelist.size > 0) {
+          const pageUrl =
+            (typeof details.webContentsId === 'number'
+              ? this.resolveTabUrl(details.webContentsId)
+              : undefined) ||
+            details.referrer ||
+            url;
+
+          if (this.isUrlWhitelisted(pageUrl)) {
+            callback({});
+            return;
           }
         }
-        responseHeaders['content-security-policy'] = [policies.join(';')];
-        callback({ responseHeaders });
-        return;
-      } catch {
-        // Fallback to unmodified headers
-      }
 
-      callback({});
-    });
+        try {
+          const req = fromElectronDetails(details);
+          if (blocker.config.guessRequestTypeFromUrl && req.type === 'other') {
+            req.guessTypeOfRequest();
+          }
+          const { redirect, match } = blocker.match(req);
+          if (redirect) {
+            this.bumpBlockedCount();
+            callback({ redirectURL: redirect.dataUrl });
+            return;
+          }
+          if (match) {
+            this.bumpBlockedCount();
+            callback({ cancel: true });
+            return;
+          }
+        } catch {
+          // Never break web requests on parser edge cases
+        }
+
+        callback({});
+      }
+    );
+
+    ses.webRequest.onHeadersReceived(
+      { urls: ['http://*/*', 'https://*/*'], types: ['mainFrame', 'subFrame'] },
+      (details, callback) => {
+        this.ensureSettingsSynced();
+        const blocker = this.blocker;
+        if (!blocker || !this.cachedAdblockEnabled) {
+          callback({});
+          return;
+        }
+
+        if (typeof details.webContentsId === 'number' && this.isUiWebContents(details.webContentsId)) {
+          callback({});
+          return;
+        }
+
+        if (isLoginFlowUrl(details.url)) {
+          callback({});
+          return;
+        }
+
+        if (this.cachedWhitelist.size > 0) {
+          const pageUrl =
+            (typeof details.webContentsId === 'number'
+              ? this.resolveTabUrl(details.webContentsId)
+              : undefined) || details.url;
+
+          if (this.isUrlWhitelisted(pageUrl)) {
+            callback({});
+            return;
+          }
+        }
+
+        try {
+          const rawCsp = blocker.getCSPDirectives(fromElectronDetails(details));
+          if (!rawCsp) {
+            callback({});
+            return;
+          }
+          const policies = rawCsp.split(';').map((csp) => csp.trim());
+          const responseHeaders = { ...(details.responseHeaders ?? {}) };
+          for (const [name, values] of Object.entries(responseHeaders)) {
+            if (name.toLowerCase() === 'content-security-policy') {
+              policies.push(...values);
+              delete responseHeaders[name];
+            }
+          }
+          responseHeaders['content-security-policy'] = [policies.join(';')];
+          callback({ responseHeaders });
+          return;
+        } catch {
+          // Fallback to unmodified headers
+        }
+
+        callback({});
+      }
+    );
   }
 
   isHostnameWhitelisted(hostname: string | null): boolean {
     if (!hostname) return false;
-    const norm = hostname.toLowerCase();
-    return this.stateStore.getSettings().adblockWhitelist.includes(norm);
+    this.ensureSettingsSynced();
+    if (this.cachedWhitelist.size === 0) return false;
+    return this.cachedWhitelist.has(hostname.toLowerCase());
   }
 
   isUrlWhitelisted(url: string): boolean {
-    return this.isHostnameWhitelisted(getHostname(url));
+    this.ensureSettingsSynced();
+    if (this.cachedWhitelist.size === 0) return false;
+    return this.isHostnameWhitelisted(fastHostname(url));
   }
 
   toggleHostnameWhitelist(url: string): boolean | null {
-    const host = getHostname(url);
+    const host = fastHostname(url);
     if (!host) return null;
     const settings = this.stateStore.getSettings();
     const exists = settings.adblockWhitelist.includes(host);
@@ -251,24 +334,27 @@ export class BlockerService {
       ? settings.adblockWhitelist.filter((h) => h !== host)
       : [...settings.adblockWhitelist, host];
     this.stateStore.updateSettings({ adblockWhitelist: next });
+    this.syncSettings();
     return !exists;
   }
 
   getSyncScriptletsForUrl(rawUrl: string, topPageUrl?: string): SyncScriptletPayload {
-    const settings = this.stateStore.getSettings();
+    this.ensureSettingsSynced();
     if (
-      !settings.adblockEnabled ||
+      !this.cachedAdblockEnabled ||
+      isLoginFlowUrl(rawUrl) ||
+      (topPageUrl && isLoginFlowUrl(topPageUrl)) ||
       (topPageUrl && this.isUrlWhitelisted(topPageUrl)) ||
       this.isUrlWhitelisted(rawUrl)
     ) {
       return { css: '', script: '' };
     }
 
-    const host = getHostname(rawUrl);
+    const host = fastHostname(rawUrl);
     if (host && YOUTUBE_HOST_RE.test(host)) {
       return {
         css: YOUTUBE_COSMETIC_CSS,
-        script: settings.youtubeScriptletEnabled ? YOUTUBE_SCRIPTLET_SOURCE : ''
+        script: this.cachedYoutubeScriptletEnabled ? YOUTUBE_SCRIPTLET_SOURCE : ''
       };
     }
 
@@ -291,6 +377,7 @@ export class BlockerService {
         write: (p, data) => fs.promises.writeFile(p, data)
       });
 
+      this.engineGeneration += 1;
       this.blocker = fullEngine;
       this.engineReady = true;
       this.onStateChange();

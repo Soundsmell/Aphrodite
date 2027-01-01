@@ -23,8 +23,12 @@ export function hasCastlabsEvsInstalled() {
 
 function isVmpRequired() {
   // npm propagates npm_lifecycle_event to electron-builder and its hooks.
-  // `dist:win` must never silently produce an unsigned DRM installer.
-  return process.env.APHRODITE_REQUIRE_VMP === '1' || process.env.npm_lifecycle_event === 'dist:win';
+  // `dist:win` and CI builds must never silently produce an unsigned DRM installer.
+  return (
+    process.env.APHRODITE_REQUIRE_VMP === '1' ||
+    process.env.npm_lifecycle_event === 'dist:win' ||
+    (process.env.CI === 'true' && process.env.APHRODITE_ALLOW_UNSIGNED_VMP !== '1')
+  );
 }
 
 function verifySignature(targetDir, executableName, signingStartedAt) {
@@ -56,7 +60,21 @@ export function signPackageWithCastlabsEvs(targetDir, executableName = 'Aphrodit
 
   const signingStartedAt = Date.now();
   console.log(`[sign-vmp] Signing package directory via castlabs-evs: ${targetDir}`);
-  const result = spawnSync(pythonCommand, ['-m', 'castlabs_evs.vmp', 'sign-pkg', targetDir], {
+  const evsArgs =
+    process.env.EVS_ACCOUNT && process.env.EVS_PASSWORD
+      ? [
+          '-m',
+          'castlabs_evs.vmp',
+          '-n',
+          'sign-pkg',
+          '-A',
+          process.env.EVS_ACCOUNT,
+          '-P',
+          process.env.EVS_PASSWORD,
+          targetDir
+        ]
+      : ['-m', 'castlabs_evs.vmp', '-n', 'sign-pkg', targetDir];
+  const result = spawnSync(pythonCommand, evsArgs, {
     stdio: 'inherit',
     env: process.env
   });

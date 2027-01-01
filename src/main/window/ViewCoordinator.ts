@@ -1,63 +1,70 @@
 import { join } from 'node:path';
 import { systemPreferences, WebContentsView, type BrowserWindow } from 'electron';
-import type { BrowserSettings, OverlayMode } from '@shared/types/settings';
-import { MOTION_PRESETS } from '@shared/utils/motion';
-import { getRendererEntry } from './WindowManager';
+import type { BrowserSettings, OverlayMode, TopBarScrollPhase } from '@shared/types/settings';
+import type { SidebarPosition } from '@shared/types/theme';
+import { getRendererEntry, isAllowedRendererUrl } from './WindowManager';
 
-const TOP_BAR_HEIGHT = 40;
-const MINI_SIDEBAR_WIDTH = 52;
-const COMPACT_HOTZONE_WIDTH = 6;
-const SPRING_DT = 1 / 60;
-const SPRING_FRAME_MS = 16;
-const OVERLAY_EXIT_MS = 125;
+const TOP_BAR_HEIGHT_COMPACT = 40;
+const TOP_BAR_HEIGHT_COMFORTABLE = 44;
+const OVERLAY_EXIT_MS = 200;
+const FLOATING_TOPBAR_EXIT_MS = 240;
+const DOCK_EXIT_MS = 220;
+const TAB_Y_ANIM_MS = 180;
+const TAB_Y_TICK_MS = 16;
 
 type BorderRadiusCapableView = WebContentsView & {
   setBorderRadius?: (radius: number) => void;
 };
 
-interface SpringAxis {
-  current: number;
-  target: number;
-  velocity: number;
-}
-
-function stepAxis(axis: SpringAxis, stiffness: number, damping: number): boolean {
-  const force = (axis.target - axis.current) * stiffness;
-  axis.velocity = (axis.velocity + force * SPRING_DT) * Math.exp(-damping * SPRING_DT);
-  axis.current += axis.velocity * SPRING_DT;
-
-  if (Math.abs(axis.target - axis.current) < 0.25 && Math.abs(axis.velocity) < 0.25) {
-    axis.current = axis.target;
-    axis.velocity = 0;
-    return false;
-  }
-  return true;
-}
-
 export class ViewCoordinator {
+  public readonly dockView: WebContentsView;
   public readonly overlayView: WebContentsView;
   private activeTabView: WebContentsView | null = null;
 
-  private initialized = false;
-  private sidebarAxis: SpringAxis = { current: 232, target: 232, velocity: 0 };
-  private topBarAxis: SpringAxis = { current: TOP_BAR_HEIGHT, target: TOP_BAR_HEIGHT, velocity: 0 };
-  private paddingAxis: SpringAxis = { current: 8, target: 8, velocity: 0 };
-  private radiusAxis: SpringAxis = { current: 14, target: 14, velocity: 0 };
+  private currentTopBarH = TOP_BAR_HEIGHT_COMPACT;
+  private currentPad = 6;
+  private currentRadius = 15;
+  private sidebarPosition: SidebarPosition = 'left';
 
-  private springTimer: NodeJS.Timeout | null = null;
+  private topBarScrollPhase: TopBarScrollPhase = 'expanded';
+  private dockHoverOpen = false;
+  private dockTabCount = 0;
+  private dockEssentialCount = 0;
+
   private hideOverlayTimer: NodeJS.Timeout | null = null;
+  private hideDockTimer: NodeJS.Timeout | null = null;
+  private tabYAnimTimer: NodeJS.Timeout | null = null;
+  private animatedTabY: number | null = null;
+  private tabYAnimTarget: number | null = null;
   private lastOverlayMode: OverlayMode = 'none';
+  private lastSettings: BrowserSettings | null = null;
   private isFullscreen = false;
-  private compactHotzoneWidth = 0;
   private lastAppliedBoundsKey = '';
   private lastAppliedRadius = -1;
-
-  private springStiffness: number = MOTION_PRESETS.gentle.nativeStiffness;
-  private springDamping: number = MOTION_PRESETS.gentle.nativeDamping;
+  private lastOverlayBoundsKey = '0:0:0:0';
+  private lastDockBoundsKey = '0:0:0:0';
   private disposed = false;
 
-  constructor(private readonly win: BrowserWindow) {
-    this.overlayView = new WebContentsView({
+  constructor(
+    private readonly win: BrowserWindow,
+    private readonly onScrollPhaseChange?: () => void
+  ) {
+    this.dockView = this.createChromeView();
+    this.overlayView = this.createChromeView();
+    // Add dockView before overlayView so overlayView stays strictly topmost.
+    this.win.contentView.addChildView(this.dockView);
+    this.win.contentView.addChildView(this.overlayView);
+
+    this.win.on('resize', () => {
+      this.stopTabYAnimation();
+    });
+    this.win.on('closed', () => {
+      this.dispose();
+    });
+  }
+
+  private createChromeView(): WebContentsView {
+    const view = new WebContentsView({
       webPreferences: {
         preload: join(__dirname, '../preload/shell.cjs'),
         contextIsolation: true,
@@ -65,26 +72,109 @@ export class ViewCoordinator {
         nodeIntegration: false
       }
     });
-    this.overlayView.setBackgroundColor('#00000000');
-    this.overlayView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
-    this.overlayView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    this.overlayView.webContents.on('will-navigate', (event, url) => {
-      const entry = getRendererEntry('overlay');
-      const allowedPrefix =
-        entry.type === 'url' ? entry.value : `file:///${entry.value.replace(/\\/g, '/')}`;
-      if (!url.toLowerCase().startsWith(allowedPrefix.toLowerCase())) {
+    view.setBackgroundColor('#00000000');
+    view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+    view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    const guardOverlayNav = (event: Electron.Event, url: string) => {
+      if (!isAllowedRendererUrl(url, getRendererEntry('overlay'))) {
         event.preventDefault();
       }
-    });
-    this.win.contentView.addChildView(this.overlayView);
+    };
+    view.webContents.on('will-navigate', guardOverlayNav);
+    view.webContents.on('will-redirect', guardOverlayNav);
+    return view;
+  }
 
-    this.win.on('closed', () => {
-      this.dispose();
-    });
+  getTopBarScrollPhase(): TopBarScrollPhase {
+    return this.topBarScrollPhase;
+  }
+
+  getDockHoverOpen(): boolean {
+    return this.dockHoverOpen;
+  }
+
+  setDockHoverOpen(open: boolean): void {
+    if (this.dockHoverOpen === open) return;
+    this.dockHoverOpen = open;
+    if (this.hideDockTimer) {
+      clearTimeout(this.hideDockTimer);
+      this.hideDockTimer = null;
+    }
+    if (this.disposed || this.win.isDestroyed() || !this.lastSettings) return;
+
+    const settings = this.lastSettings;
+    if (!open && !this.isReducedMotion(settings)) {
+      this.hideDockTimer = setTimeout(() => {
+        this.hideDockTimer = null;
+        if (!this.disposed && !this.win.isDestroyed() && this.lastSettings) {
+          const [winW, winH] = this.win.getContentSize();
+          this.applyDockBounds(this.lastSettings, this.lastOverlayMode, winW, winH);
+        }
+      }, DOCK_EXIT_MS);
+      return;
+    }
+
+    const [winW, winH] = this.win.getContentSize();
+    this.applyDockBounds(settings, this.lastOverlayMode, winW, winH);
+  }
+
+  setDockItemCounts(tabs: number, essentials: number): void {
+    const nextTabs = Math.max(0, Math.round(tabs));
+    const nextEssentials = Math.max(0, Math.round(essentials));
+    if (this.dockTabCount === nextTabs && this.dockEssentialCount === nextEssentials) return;
+    this.dockTabCount = nextTabs;
+    this.dockEssentialCount = nextEssentials;
+    if (!this.disposed && !this.win.isDestroyed() && this.lastSettings) {
+      const [winW, winH] = this.win.getContentSize();
+      this.applyDockBounds(this.lastSettings, this.lastOverlayMode, winW, winH);
+    }
+  }
+
+  getDockBounds(): Electron.Rectangle {
+    if (this.win.isDestroyed() || !this.lastSettings) {
+      return { x: 0, y: 0, width: 0, height: 0 };
+    }
+    const [winW, winH] = this.win.getContentSize();
+    return this.computeDockBounds(this.lastSettings, this.lastOverlayMode, this.isFullscreen, winW, winH);
+  }
+
+  isDockVisible(): boolean {
+    if (this.disposed || this.win.isDestroyed() || !this.lastSettings) return false;
+    const rect = this.getDockBounds();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  setScrollCollapsed(collapsed: boolean, settings: BrowserSettings): void {
+    if (this.disposed || this.win.isDestroyed()) return;
+    this.lastSettings = settings;
+    const mode = settings.theme.scrollTopBarMode;
+    if (!this.activeTabView || this.isFullscreen || mode === 'fixed') {
+      this.resetScrollPhase(settings);
+      return;
+    }
+
+    const prevPhase = this.topBarScrollPhase;
+    this.topBarScrollPhase = collapsed ? 'hover-lip' : 'expanded';
+
+    this.layout(settings, this.lastOverlayMode, this.isFullscreen);
+    if (prevPhase !== this.topBarScrollPhase) {
+      this.onScrollPhaseChange?.();
+    }
+  }
+
+  resetScrollPhase(settings: BrowserSettings): void {
+    this.lastSettings = settings;
+    const prevPhase = this.topBarScrollPhase;
+    this.topBarScrollPhase = 'expanded';
+    if (prevPhase !== 'expanded' && !this.disposed && !this.win.isDestroyed()) {
+      this.layout(settings, this.lastOverlayMode, this.isFullscreen);
+      this.onScrollPhaseChange?.();
+    }
   }
 
   detachTabView(view: WebContentsView): void {
     if (this.activeTabView === view) {
+      this.stopTabYAnimation();
       this.activeTabView = null;
     }
     if (!this.win.isDestroyed()) {
@@ -99,19 +189,25 @@ export class ViewCoordinator {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.stopSpringLoop();
     if (this.hideOverlayTimer) {
       clearTimeout(this.hideOverlayTimer);
       this.hideOverlayTimer = null;
     }
+    if (this.hideDockTimer) {
+      clearTimeout(this.hideDockTimer);
+      this.hideDockTimer = null;
+    }
+    this.stopTabYAnimation();
     this.activeTabView = null;
-    const overlayWc = this.overlayView.webContents;
-    if (!overlayWc.isDestroyed()) {
-      overlayWc.removeAllListeners();
-      try {
-        overlayWc.close({ waitForBeforeUnload: false });
-      } catch {
-        // Ignore close errors during teardown
+    for (const view of [this.overlayView, this.dockView]) {
+      const wc = view.webContents;
+      if (!wc.isDestroyed()) {
+        wc.removeAllListeners();
+        try {
+          wc.close({ waitForBeforeUnload: false });
+        } catch {
+          // Ignore close errors during teardown
+        }
       }
     }
   }
@@ -122,6 +218,16 @@ export class ViewCoordinator {
       await this.overlayView.webContents.loadURL(target.value);
     } else {
       await this.overlayView.webContents.loadFile(target.value);
+    }
+  }
+
+  async loadDock(): Promise<void> {
+    const target = getRendererEntry('overlay');
+    if (target.type === 'url') {
+      const sep = target.value.includes('?') ? '&' : '?';
+      await this.dockView.webContents.loadURL(`${target.value}${sep}surface=dock`);
+    } else {
+      await this.dockView.webContents.loadFile(target.value, { search: 'surface=dock' });
     }
   }
 
@@ -139,121 +245,217 @@ export class ViewCoordinator {
       }
     }
 
+    this.stopTabYAnimation();
     this.activeTabView = view;
     this.lastAppliedBoundsKey = '';
     this.lastAppliedRadius = -1;
 
+    // Insert the tab view at index 0 so overlayView stays strictly topmost
+    // without ever detaching or tearing down its compositor surface.
     if (view) {
       try {
         this.win.contentView.removeChildView(view);
       } catch {
         // Not yet attached
       }
-      this.win.contentView.addChildView(view);
+      this.win.contentView.addChildView(view, 0);
     }
-
-    // Keep overlayView strictly topmost on the view tree.
-    try {
-      this.win.contentView.removeChildView(this.overlayView);
-    } catch {
-      // Ignore
-    }
-    this.win.contentView.addChildView(this.overlayView);
 
     this.layout(settings, overlayMode, isFullscreen);
   }
 
-  previewSidebarWidth(width: number): void {
-    if (this.win.isDestroyed()) return;
-    this.sidebarAxis = { current: width, target: width, velocity: 0 };
-    const [winW, winH] = this.win.getContentSize();
-    this.applyTabBounds(winW, winH);
+  previewSidebarWidth(_width: number): void {
+    // Floating dock overlays the page with zero reserved gutter.
   }
 
   layout(
     settings: BrowserSettings,
     overlayMode: OverlayMode,
-    isFullscreen = this.isFullscreen
+    isFullscreen = this.isFullscreen,
+    itemCount?: { tabs: number; essentials: number }
   ): void {
     if (this.win.isDestroyed()) return;
+    this.lastSettings = settings;
     this.isFullscreen = isFullscreen;
-    const motion = MOTION_PRESETS[settings.animationPreset];
-    this.springStiffness = motion.nativeStiffness;
-    this.springDamping = motion.nativeDamping;
-    this.compactHotzoneWidth =
-      settings.sidebarMode === 'compact' && !isFullscreen ? COMPACT_HOTZONE_WIDTH : 0;
+    if (itemCount) {
+      this.dockTabCount = Math.max(0, Math.round(itemCount.tabs));
+      this.dockEssentialCount = Math.max(0, Math.round(itemCount.essentials));
+    }
+
+    if (
+      this.topBarScrollPhase !== 'expanded' &&
+      (isFullscreen || !this.activeTabView || settings.theme.scrollTopBarMode === 'fixed')
+    ) {
+      this.topBarScrollPhase = 'expanded';
+    }
+
+    const isCompactDensity = settings.theme.uiDensity === 'compact';
+    const topBarH = isCompactDensity ? TOP_BAR_HEIGHT_COMPACT : TOP_BAR_HEIGHT_COMFORTABLE;
+
+    this.sidebarPosition = settings.theme.sidebarPosition === 'right' ? 'right' : 'left';
+    this.currentTopBarH = isFullscreen ? 0 : topBarH;
+    this.currentPad = isFullscreen ? 0 : settings.theme.padding;
+    this.currentRadius = isFullscreen ? 0 : settings.theme.borderRadius;
+
+    const reducedMotion = this.isReducedMotion(settings);
+
+    if (isFullscreen || (overlayMode !== 'none' && overlayMode !== 'floating-topbar')) {
+      if (this.hideDockTimer) {
+        clearTimeout(this.hideDockTimer);
+        this.hideDockTimer = null;
+      }
+      this.dockHoverOpen = false;
+    }
+
     const [winW, winH] = this.win.getContentSize();
-
-    const baseSidebarW =
-      settings.sidebarMode === 'expanded'
-        ? settings.theme.sidebarWidth
-        : settings.sidebarMode === 'mini'
-          ? MINI_SIDEBAR_WIDTH
-          : 0;
-    const targetSidebarW = isFullscreen ? 0 : baseSidebarW;
-    const targetTopBarH = isFullscreen ? 0 : TOP_BAR_HEIGHT;
-    const targetPad = isFullscreen ? 0 : settings.theme.padding;
-    const targetRadius = isFullscreen ? 0 : settings.theme.borderRadius;
-
-    const reducedMotion =
-      systemPreferences.getAnimationSettings().prefersReducedMotion ||
-      !settings.interfaceAnimationsEnabled;
-    if (!this.initialized || reducedMotion) {
-      this.initialized = true;
-      this.sidebarAxis = { current: targetSidebarW, target: targetSidebarW, velocity: 0 };
-      this.topBarAxis = { current: targetTopBarH, target: targetTopBarH, velocity: 0 };
-      this.paddingAxis = { current: targetPad, target: targetPad, velocity: 0 };
-      this.radiusAxis = { current: targetRadius, target: targetRadius, velocity: 0 };
-      this.stopSpringLoop();
-    } else {
-      this.sidebarAxis.target = targetSidebarW;
-      this.topBarAxis.target = targetTopBarH;
-      this.paddingAxis.target = targetPad;
-      this.radiusAxis.target = targetRadius;
-    }
-
-    this.applyTabBounds(winW, winH);
-    if (!reducedMotion) {
-      this.ensureSpringLoopIfNeeded();
-    }
+    this.applyTabBounds(winW, winH, reducedMotion);
+    this.applyDockBounds(settings, overlayMode, winW, winH);
 
     if (overlayMode !== 'none') {
       if (this.hideOverlayTimer) {
         clearTimeout(this.hideOverlayTimer);
         this.hideOverlayTimer = null;
       }
-      this.overlayView.setBounds({ x: 0, y: 0, width: winW, height: winH });
+      this.applyOverlayBoundsForMode(overlayMode, winW, winH);
     } else if (this.lastOverlayMode !== 'none') {
       if (this.hideOverlayTimer) {
         clearTimeout(this.hideOverlayTimer);
-      }
-      this.hideOverlayTimer = setTimeout(() => {
         this.hideOverlayTimer = null;
-        if (!this.win.isDestroyed() && this.lastOverlayMode === 'none') {
-          this.overlayView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
-        }
-      }, OVERLAY_EXIT_MS);
+      }
+      const exitDelayMs = reducedMotion
+        ? 0
+        : this.lastOverlayMode === 'floating-topbar'
+          ? FLOATING_TOPBAR_EXIT_MS
+          : OVERLAY_EXIT_MS;
+      if (exitDelayMs === 0) {
+        this.applyOverlayBoundsForMode('none', winW, winH);
+      } else {
+        this.hideOverlayTimer = setTimeout(() => {
+          this.hideOverlayTimer = null;
+          if (!this.disposed && !this.win.isDestroyed() && this.lastOverlayMode === 'none') {
+            const [curW, curH] = this.win.getContentSize();
+            this.applyOverlayBoundsForMode('none', curW, curH);
+          }
+        }, exitDelayMs);
+      }
     } else if (!this.hideOverlayTimer) {
-      this.overlayView.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+      this.applyOverlayBoundsForMode('none', winW, winH);
     }
 
     this.lastOverlayMode = overlayMode;
   }
 
-  private applyTabBounds(winW: number, winH: number): void {
+  private getStageMetrics(winW: number): { stageLeft: number; stageW: number; pad: number } {
+    const pad = Math.max(0, Math.round(this.currentPad));
+    const stageLeft = pad;
+    const stageW = Math.max(0, winW - pad * 2);
+    return { stageLeft, stageW, pad };
+  }
+
+  private computeDockBounds(
+    settings: BrowserSettings,
+    overlayMode: OverlayMode,
+    isFullscreen: boolean,
+    winW: number,
+    winH: number
+  ): Electron.Rectangle {
+    if (isFullscreen || (overlayMode !== 'none' && overlayMode !== 'floating-topbar')) {
+      return { x: 0, y: 0, width: 0, height: 0 };
+    }
+
+    const pad = Math.max(0, Math.round(settings.theme.padding));
+    const itemCount = this.dockTabCount + this.dockEssentialCount;
+    const capsuleH = 8 + (1 + itemCount) * 48;
+    const rawNaturalH = capsuleH + 24;
+    const even = (n: number) => Math.ceil(n / 2) * 2;
+    const isExpandedStage = this.dockHoverOpen || this.hideDockTimer !== null;
+    const width = isExpandedStage ? 336 : 76;
+    const height = isExpandedStage
+      ? even(Math.min(Math.max(96, winH - 96), Math.max(256, rawNaturalH)))
+      : even(Math.min(Math.max(96, winH - 96), rawNaturalH));
+    const x = this.sidebarPosition === 'right' ? Math.max(0, winW - pad - width - 6) : pad + 6;
+    const y = Math.round(Math.max(0, (winH - height) / 2));
+    return { x, y, width, height };
+  }
+
+  private applyDockBounds(
+    settings: BrowserSettings,
+    overlayMode: OverlayMode,
+    winW: number,
+    winH: number
+  ): void {
+    const rect = this.computeDockBounds(settings, overlayMode, this.isFullscreen, winW, winH);
+    const key = `${rect.x}:${rect.y}:${rect.width}:${rect.height}`;
+    if (this.lastDockBoundsKey === key) return;
+    this.lastDockBoundsKey = key;
+    this.dockView.setBounds(rect);
+  }
+
+  private applyOverlayBoundsForMode(overlayMode: OverlayMode, winW: number, winH: number): void {
+    if (overlayMode === 'floating-topbar') {
+      this.setOverlayBoundsIfChanged(0, 0, winW, 68);
+      return;
+    }
+
+    if (overlayMode !== 'none') {
+      this.setOverlayBoundsIfChanged(0, 0, winW, winH);
+      return;
+    }
+
+    if (this.isFullscreen) {
+      this.setOverlayBoundsIfChanged(0, 0, 0, 0);
+      return;
+    }
+
+    if (this.topBarScrollPhase !== 'expanded' && this.activeTabView) {
+      const width = Math.max(0, Math.min(winW - 16, 480));
+      const x = Math.round(Math.max(0, winW / 2 - width / 2));
+      this.setOverlayBoundsIfChanged(x, 0, width, 24);
+      return;
+    }
+
+    if (!this.activeTabView) {
+      const x = Math.max(0, winW - 2);
+      const y = Math.max(0, winH - 2);
+      this.setOverlayBoundsIfChanged(x, y, 2, 2);
+      return;
+    }
+
+    this.setOverlayBoundsIfChanged(0, 0, 0, 0);
+  }
+
+  private setOverlayBoundsIfChanged(x: number, y: number, width: number, height: number): void {
+    const key = `${x}:${y}:${width}:${height}`;
+    if (this.lastOverlayBoundsKey === key) return;
+    this.lastOverlayBoundsKey = key;
+    this.overlayView.setBounds({ x, y, width, height });
+  }
+
+  private isReducedMotion(settings: BrowserSettings | null): boolean {
+    return (
+      systemPreferences.getAnimationSettings().prefersReducedMotion ||
+      (settings ? !settings.interfaceAnimationsEnabled : false)
+    );
+  }
+
+  private stopTabYAnimation(): void {
+    if (this.tabYAnimTimer) {
+      clearInterval(this.tabYAnimTimer);
+      this.tabYAnimTimer = null;
+    }
+    this.tabYAnimTarget = null;
+    this.animatedTabY = null;
+  }
+
+  private setTabBoundsWithY(winW: number, winH: number, tabY: number): void {
     if (!this.activeTabView) return;
 
-    const sidebarW = Math.max(0, Math.round(this.sidebarAxis.current));
-    const topBarH = Math.max(0, Math.round(this.topBarAxis.current));
-    const pad = Math.max(0, Math.round(this.paddingAxis.current));
-    const rawRadius = Math.max(0, Math.round(this.radiusAxis.current));
+    const rawRadius = Math.max(0, Math.round(this.currentRadius));
+    const { stageLeft, stageW, pad } = this.getStageMetrics(winW);
     const radius = pad === 0 ? 0 : rawRadius;
 
-    // Keep the compact-mode mouse hotzone in the Shell even with zero padding;
-    // otherwise the native tab view covers it and the drawer cannot open.
-    const tabX = sidebarW + this.compactHotzoneWidth + pad;
-    const tabY = topBarH + pad;
-    const tabW = Math.max(0, winW - tabX - pad);
+    const tabX = stageLeft;
+    const tabW = stageW;
     const tabH = Math.max(0, winH - tabY - pad);
 
     const key = `${tabX}:${tabY}:${tabW}:${tabH}`;
@@ -267,40 +469,73 @@ export class ViewCoordinator {
     }
   }
 
-  private ensureSpringLoopIfNeeded(): void {
-    const needsTick =
-      Math.abs(this.sidebarAxis.target - this.sidebarAxis.current) >= 0.25 ||
-      Math.abs(this.topBarAxis.target - this.topBarAxis.current) >= 0.25 ||
-      Math.abs(this.paddingAxis.target - this.paddingAxis.current) >= 0.25 ||
-      Math.abs(this.radiusAxis.target - this.radiusAxis.current) >= 0.25;
+  private applyTabBounds(winW: number, winH: number, reducedMotion: boolean): void {
+    if (!this.activeTabView) return;
 
-    if (!needsTick || this.springTimer) return;
+    const topBarH = Math.max(0, Math.round(this.currentTopBarH));
+    const { pad } = this.getStageMetrics(winW);
 
-    this.springTimer = setInterval(() => {
-      if (this.win.isDestroyed()) {
-        this.stopSpringLoop();
+    // When the top bar is collapsed into a micro-pill or hover-lip, expand the
+    // webview upward to reclaim the vertical chrome height.
+    const targetTabY =
+      this.topBarScrollPhase !== 'expanded' && !this.isFullscreen ? pad : topBarH + pad;
+
+    if (reducedMotion || this.isFullscreen || this.animatedTabY === null) {
+      this.stopTabYAnimation();
+      this.animatedTabY = targetTabY;
+      this.setTabBoundsWithY(winW, winH, targetTabY);
+      return;
+    }
+
+    if (this.tabYAnimTimer && this.tabYAnimTarget === targetTabY) {
+      this.setTabBoundsWithY(winW, winH, this.animatedTabY);
+      return;
+    }
+
+    if (this.animatedTabY === targetTabY) {
+      if (this.tabYAnimTimer) {
+        clearInterval(this.tabYAnimTimer);
+        this.tabYAnimTimer = null;
+        this.tabYAnimTarget = null;
+      }
+      this.setTabBoundsWithY(winW, winH, targetTabY);
+      return;
+    }
+
+    if (this.tabYAnimTimer) {
+      clearInterval(this.tabYAnimTimer);
+      this.tabYAnimTimer = null;
+    }
+
+    const startY = this.animatedTabY;
+    const startTime = performance.now();
+    this.tabYAnimTarget = targetTabY;
+
+    this.setTabBoundsWithY(winW, winH, startY);
+
+    this.tabYAnimTimer = setInterval(() => {
+      if (this.disposed || this.win.isDestroyed() || !this.activeTabView) {
+        this.stopTabYAnimation();
         return;
       }
+      const elapsed = performance.now() - startTime;
+      const t = Math.min(1, elapsed / TAB_Y_ANIM_MS);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const nextY = Math.round(startY + (targetTabY - startY) * eased);
+      this.animatedTabY = nextY;
 
-      const m1 = stepAxis(this.sidebarAxis, this.springStiffness, this.springDamping);
-      const m2 = stepAxis(this.topBarAxis, this.springStiffness, this.springDamping);
-      const m3 = stepAxis(this.paddingAxis, this.springStiffness, this.springDamping);
-      const m4 = stepAxis(this.radiusAxis, this.springStiffness, this.springDamping);
+      const [curW, curH] = this.win.getContentSize();
+      this.setTabBoundsWithY(curW, curH, nextY);
 
-      const [winW, winH] = this.win.getContentSize();
-      this.applyTabBounds(winW, winH);
-
-      if (!m1 && !m2 && !m3 && !m4) {
-        this.stopSpringLoop();
+      if (t >= 1) {
+        if (this.tabYAnimTimer) {
+          clearInterval(this.tabYAnimTimer);
+          this.tabYAnimTimer = null;
+        }
+        this.tabYAnimTarget = null;
+        this.animatedTabY = targetTabY;
       }
-    }, SPRING_FRAME_MS);
-  }
-
-  private stopSpringLoop(): void {
-    if (this.springTimer) {
-      clearInterval(this.springTimer);
-      this.springTimer = null;
-    }
+    }, TAB_Y_TICK_MS);
   }
 
   focusOverlay(): void {
@@ -312,6 +547,8 @@ export class ViewCoordinator {
   focusActiveTabOrShell(): void {
     if (this.activeTabView && !this.activeTabView.webContents.isDestroyed()) {
       this.activeTabView.webContents.focus();
+    } else if (!this.overlayView.webContents.isDestroyed()) {
+      this.overlayView.webContents.focus();
     } else if (!this.win.isDestroyed() && !this.win.webContents.isDestroyed()) {
       this.win.webContents.focus();
     }

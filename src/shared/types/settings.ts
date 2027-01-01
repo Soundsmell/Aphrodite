@@ -2,8 +2,7 @@ import type { EssentialItem, TabState } from './tab';
 import { DEFAULT_THEME, type SidebarMode, type ThemeConfig } from './theme';
 
 export type SearchEngine = 'google' | 'naver' | 'duckduckgo' | 'custom';
-export type SearchMode = 'search' | 'google-ai' | 'gemini';
-export type GeminiIntegrationMode = 'web' | 'api';
+export type ClockFormat = '24h' | '12h';
 export type AnimationPreset = 'gentle' | 'balanced' | 'snappy';
 
 export const SHORTCUT_ACTIONS = [
@@ -15,8 +14,7 @@ export const SHORTCUT_ACTIONS = [
   'nextTab',
   'previousTab',
   'bookmark',
-  'googleAi',
-  'gemini'
+  'googleAi'
 ] as const;
 export type ShortcutAction = (typeof SHORTCUT_ACTIONS)[number];
 export type ShortcutBindings = Record<ShortcutAction, string>;
@@ -29,8 +27,7 @@ export const DEFAULT_SHORTCUT_BINDINGS: ShortcutBindings = {
   nextTab: 'Ctrl+Tab',
   previousTab: 'Ctrl+Shift+Tab',
   bookmark: 'Ctrl+D',
-  googleAi: 'Ctrl+Enter',
-  gemini: 'Shift+Enter'
+  googleAi: 'Ctrl+Enter'
 };
 
 export type OverlayMode =
@@ -38,12 +35,18 @@ export type OverlayMode =
   | 'command-new'
   | 'command-edit'
   | 'hover-sidebar'
+  | 'floating-topbar'
+  | 'settings-modal'
   | 'quick-settings'
   | 'theme-studio'
   | 'device-picker'
   | 'downloads'
   | 'password-prompt'
   | 'autofill-picker';
+
+export type TopBarScrollPhase = 'expanded' | 'micro-pill' | 'hover-lip';
+export type CommandDropdownDirection = 'down' | 'up';
+export type CommandSuggestionOrder = 'autocomplete-first' | 'sites-first';
 
 export type DeviceKind = 'hid' | 'usb' | 'serial';
 
@@ -182,15 +185,16 @@ export interface BrowserSettings {
   sidebarMode: SidebarMode;
   searchEngine: SearchEngine;
   customSearchEngineUrl: string;
-  defaultSearchMode: SearchMode;
   searchTooltipsEnabled: boolean;
-  geminiIntegrationMode: GeminiIntegrationMode;
   interfaceAnimationsEnabled: boolean;
   animationPreset: AnimationPreset;
   shortcutBindings: ShortcutBindings;
   showEmptyClock: boolean;
-  showNewTabSearch: boolean;
-  showNewTabShortcuts: boolean;
+  clockFormat: ClockFormat;
+  commandDropdownDirection: CommandDropdownDirection;
+  commandSuggestionOrder: CommandSuggestionOrder;
+  commandShowAutocomplete: boolean;
+  commandShowSites: boolean;
   restoreSessionOnStartup: boolean;
   alwaysShowTabCloseButtons: boolean;
   hardwareAcceleration: boolean;
@@ -199,6 +203,7 @@ export interface BrowserSettings {
   adblockWhitelist: string[];
   tabSleepEnabled: boolean;
   tabSleepMinutes: number;
+  defaultZoomFactor: number;
   rememberSiteZoom: boolean;
   passwordSavePromptEnabled: boolean;
   onboardingCompleted: boolean;
@@ -214,7 +219,7 @@ export interface BrowserSettings {
  * bookmarks, downloads or credentials on every tab title/favicon update.
  * `full` is only used for the settings page and explicit snapshot reads.
  */
-export type SnapshotAudience = 'full' | 'shell' | 'overlay' | 'settings';
+export type SnapshotAudience = 'full' | 'shell' | 'overlay' | 'dock' | 'settings';
 
 export interface BrowserSnapshot {
   tabs: TabState[];
@@ -222,7 +227,11 @@ export interface BrowserSnapshot {
   essentials: EssentialItem[];
   settings: BrowserSettings;
   overlayMode: OverlayMode;
+  commandSeed?: string | null;
+  topBarScrollPhase: TopBarScrollPhase;
+  dockHoverOpen?: boolean;
   isMaximized: boolean;
+  isWindowFocused: boolean;
   isIncognito: boolean;
   effectiveDark: boolean;
   isGpuPaused: boolean;
@@ -238,7 +247,6 @@ export interface BrowserSnapshot {
   history: HistoryEntry[];
   downloads: DownloadItemState[];
   savedCredentials: PasswordCredentialMeta[];
-  geminiApiKeyConfigured: boolean;
   pendingPasswordPrompt: PendingPasswordPrompt | null;
   pendingAutofill: PendingAutofillPopup | null;
   systemInfo: SystemRuntimeInfo;
@@ -270,15 +278,16 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   sidebarMode: 'expanded',
   searchEngine: 'google',
   customSearchEngineUrl: 'https://www.bing.com/search?q=%s',
-  defaultSearchMode: 'search',
   searchTooltipsEnabled: true,
-  geminiIntegrationMode: 'web',
   interfaceAnimationsEnabled: true,
   animationPreset: 'gentle',
   shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS },
   showEmptyClock: true,
-  showNewTabSearch: true,
-  showNewTabShortcuts: true,
+  clockFormat: '24h',
+  commandDropdownDirection: 'down',
+  commandSuggestionOrder: 'autocomplete-first',
+  commandShowAutocomplete: true,
+  commandShowSites: true,
   restoreSessionOnStartup: true,
   alwaysShowTabCloseButtons: false,
   hardwareAcceleration: true,
@@ -287,6 +296,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   adblockWhitelist: [],
   tabSleepEnabled: true,
   tabSleepMinutes: 10,
+  defaultZoomFactor: 1,
   rememberSiteZoom: true,
   passwordSavePromptEnabled: true,
   onboardingCompleted: false,
@@ -301,11 +311,5 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
     clipboard: 'ask'
   },
   sitePermissionExceptions: [],
-  theme: {
-    ...DEFAULT_THEME,
-    background: {
-      ...DEFAULT_THEME.background,
-      mesh: { ...DEFAULT_THEME.background.mesh }
-    }
-  }
+  theme: { ...DEFAULT_THEME }
 };

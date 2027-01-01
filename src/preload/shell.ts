@@ -2,20 +2,33 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { IPC_CHANNELS, type AphroditeAPI } from '@shared/ipc/channels';
 import type { BrowserSnapshot } from '@shared/types/settings';
 
+function isPlainObject(value: object): value is Record<string, unknown> {
+  const proto = Object.getPrototypeOf(value);
+  return proto === null || proto === Object.prototype;
+}
+
 /**
  * Unwrap Svelte 5 `$state` reactive Proxies into plain cloneable objects
  * so Chromium Structured Clone never throws `DataCloneError` over IPC.
  */
-function toPlain<T>(value: T): T {
+function toPlain<T>(value: T, seen = new WeakSet<object>()): T {
   if (value === null || typeof value !== 'object') {
     return value;
   }
-  if (Array.isArray(value)) {
-    return value.map((entry) => toPlain(entry)) as unknown as T;
+  if (seen.has(value)) {
+    return undefined as unknown as T;
   }
+  if (Array.isArray(value)) {
+    seen.add(value);
+    return value.map((entry) => toPlain(entry, seen)) as unknown as T;
+  }
+  if (!isPlainObject(value)) {
+    return value;
+  }
+  seen.add(value);
   const out: Record<string, unknown> = {};
-  for (const key of Object.keys(value as Record<string, unknown>)) {
-    out[key] = toPlain((value as Record<string, unknown>)[key]);
+  for (const key of Object.keys(value)) {
+    out[key] = toPlain(value[key], seen);
   }
   return out as T;
 }
@@ -36,6 +49,7 @@ const api: AphroditeAPI = {
   reopenClosedTab: () => ipcRenderer.invoke(IPC_CHANNELS.TAB_REOPEN_CLOSED),
   duplicateTab: (tabId) => ipcRenderer.invoke(IPC_CHANNELS.TAB_DUPLICATE, tabId),
   moveTab: (tabId, index) => ipcRenderer.invoke(IPC_CHANNELS.TAB_MOVE, tabId, index),
+  getTabPreview: (tabId) => ipcRenderer.invoke(IPC_CHANNELS.TAB_GET_PREVIEW, tabId),
   sleepTab: (tabId) => ipcRenderer.invoke(IPC_CHANNELS.TAB_SLEEP, tabId),
   toggleMuteTab: (tabId) => ipcRenderer.invoke(IPC_CHANNELS.TAB_TOGGLE_MUTE, tabId),
   togglePinEssential: (tabId) => ipcRenderer.invoke(IPC_CHANNELS.TAB_TOGGLE_ESSENTIAL, tabId),
@@ -55,8 +69,10 @@ const api: AphroditeAPI = {
   setSidebarMode: (mode) => ipcRenderer.invoke(IPC_CHANNELS.SIDEBAR_SET, mode),
   previewSidebarWidth: (width) =>
     ipcRenderer.invoke(IPC_CHANNELS.SIDEBAR_WIDTH_PREVIEW, width),
-  openOverlay: (mode) => ipcRenderer.invoke(IPC_CHANNELS.OVERLAY_OPEN, mode),
+  setDockHover: (open) => ipcRenderer.invoke(IPC_CHANNELS.DOCK_SET_HOVER, open),
+  openOverlay: (mode, seed) => ipcRenderer.invoke(IPC_CHANNELS.OVERLAY_OPEN, mode, seed),
   closeOverlay: () => ipcRenderer.invoke(IPC_CHANNELS.OVERLAY_CLOSE),
+  focusZeroTabSearch: () => ipcRenderer.invoke(IPC_CHANNELS.OVERLAY_FOCUS_STANDBY),
 
   updateSettings: (partial) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_UPDATE, toPlain(partial)),
   setShortcutCapture: (enabled) =>
@@ -64,9 +80,8 @@ const api: AphroditeAPI = {
   openSettingsTab: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_OPEN_TAB),
   updateTheme: (partial) => ipcRenderer.invoke(IPC_CHANNELS.THEME_UPDATE, toPlain(partial)),
   toggleSiteTransparency: () => ipcRenderer.invoke(IPC_CHANNELS.SITE_TRANSPARENCY_TOGGLE),
-  pickBackgroundMedia: (kind) => ipcRenderer.invoke(IPC_CHANNELS.BACKGROUND_PICK_MEDIA, kind),
-  clearBackgroundMedia: () => ipcRenderer.invoke(IPC_CHANNELS.BACKGROUND_CLEAR_MEDIA),
   fetchFaviconDataUrl: (faviconUrl) => ipcRenderer.invoke(IPC_CHANNELS.FAVICON_DATA_URL, faviconUrl),
+  fetchSearchSuggestions: (query) => ipcRenderer.invoke(IPC_CHANNELS.SEARCH_SUGGEST, query),
 
   toggleSiteAdblock: () => ipcRenderer.invoke(IPC_CHANNELS.ADBLOCK_TOGGLE_SITE),
   removeAdblockWhitelist: (hostname) =>
@@ -118,17 +133,6 @@ const api: AphroditeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.PASSWORD_DELETE, credentialId),
   revealSavedCredential: (credentialId) =>
     ipcRenderer.invoke(IPC_CHANNELS.PASSWORD_REVEAL, credentialId),
-  setGeminiApiKey: (apiKey) => ipcRenderer.invoke(IPC_CHANNELS.GEMINI_SET_KEY, apiKey),
-  clearGeminiApiKey: () => ipcRenderer.invoke(IPC_CHANNELS.GEMINI_CLEAR_KEY),
-  askGemini: async (prompt) => {
-    const response = (await ipcRenderer.invoke(IPC_CHANNELS.GEMINI_ASK, prompt)) as
-      | { ok: true; answer: string }
-      | { ok: false; error: string };
-    if (!response?.ok) {
-      throw new Error(response?.error || 'Gemini 답변을 불러오지 못했습니다.');
-    }
-    return response.answer;
-  },
 
   exportSettingsBackup: () => ipcRenderer.invoke(IPC_CHANNELS.BACKUP_EXPORT),
   importSettingsBackup: () => ipcRenderer.invoke(IPC_CHANNELS.BACKUP_IMPORT),

@@ -1,12 +1,7 @@
-/// <reference types="svelte" />
 /// <reference types="vite/client" />
 
-import type { AphroditeAPI } from '@shared/ipc/channels';
-
-declare global {
-  interface Window {
-    aphrodite: AphroditeAPI;
-  }
+declare module '*.svelte' {
+  import type { Component } from 'svelte';
+  const component: Component<any>;
+  export default component;
 }
-
-export {};

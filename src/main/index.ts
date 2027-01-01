@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { app, nativeTheme, session } from 'electron';
 import { IPC_CHANNELS } from '@shared/ipc/channels';
 import type { BrowserSnapshot, OverlayMode, SnapshotAudience } from '@shared/types/settings';
-import type { SidebarMode } from '@shared/types/theme';
 import { extractLaunchUrlFromArgv, isInternalSettingsUrl } from '@shared/utils/url';
 import { WINDOWS_CHROME_UA } from '@shared/utils/userAgent';
 import { BlockerService } from './adblock/BlockerService';
@@ -13,20 +12,16 @@ import { WebDeviceBridge } from './hardware/WebDeviceBridge';
 import { registerIpcHandlers } from './ipc/registerIpcHandlers';
 import { WidevineService } from './media/WidevineService';
 import { PasswordVault } from './security/PasswordVault';
-import { GeminiService } from './security/GeminiService';
 import { SiteDataManager } from './privacy/SiteDataManager';
 import { SitePermissionManager } from './privacy/SitePermissionManager';
-import { runSmokeSuite } from './smoke/runSmokeSuite';
 import { LocalStateStore, readHardwareAccelerationFlagSync } from './storage/LocalStateStore';
 import { TabManager } from './tabs/TabManager';
 import { TabSleeper } from './tabs/TabSleeper';
-import { registerMediaProtocolHandler, registerMediaSchemePrivilege } from './theme/MediaProtocol';
 import { TransparencyStore } from './theme/TransparencyStore';
 import type { AppCoordinatorContext, BrowserInstance } from './types';
 import { ViewCoordinator } from './window/ViewCoordinator';
 import { WindowManager } from './window/WindowManager';
 
-registerMediaSchemePrivilege();
 app.setAppUserModelId('com.aphrodite.browser');
 
 // Must be set before app.whenReady(): service workers, popups and the first
@@ -34,7 +29,7 @@ app.setAppUserModelId('com.aphrodite.browser');
 app.userAgentFallback = WINDOWS_CHROME_UA;
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 
-const isSmokeTest = process.argv.includes('--smoke-test');
+const isSmokeTest = !app.isPackaged && process.argv.includes('--smoke-test');
 const smokeUserDataDir = isSmokeTest
   ? join(app.getPath('temp'), `aphrodite-smoke-${Date.now()}`)
   : null;
@@ -46,7 +41,13 @@ if (smokeUserDataDir) {
 const initialHardwareAccel = isSmokeTest
   ? true
   : readHardwareAccelerationFlagSync(app.getPath('userData'));
-if (!initialHardwareAccel) {
+if (initialHardwareAccel) {
+  app.commandLine.appendSwitch('force_high_performance_gpu');
+  app.commandLine.appendSwitch('enable-gpu-rasterization');
+  app.commandLine.appendSwitch('enable-zero-copy');
+  app.commandLine.appendSwitch('enable-quic');
+  app.commandLine.appendSwitch('enable-features', 'CanvasOopRasterization,BackForwardCache');
+} else {
   app.disableHardwareAcceleration();
 }
 
@@ -64,7 +65,6 @@ if (!gotLock) {
   let webDeviceBridge!: WebDeviceBridge;
   let extensionManager!: ExtensionManager;
   let passwordVault!: PasswordVault;
-  let geminiService!: GeminiService;
   let siteDataManager!: SiteDataManager;
   let sitePermissionManager!: SitePermissionManager;
   let downloadManager!: DownloadManager;
@@ -75,6 +75,8 @@ if (!gotLock) {
   let quitFlushStarted = false;
   let quitFlushComplete = false;
   const pendingBroadcastTimers = new Map<number, NodeJS.Timeout>();
+  const lastTabCountByInstance = new Map<number, number>();
+  const dockNeedsSyncByInstance = new Set<number>();
 
   function computeEffectiveDark(): boolean {
     const scheme = stateStore.getSettings().theme.colorScheme;
@@ -97,9 +99,13 @@ if (!gotLock) {
       const overlayId = !inst.viewCoordinator.overlayView.webContents.isDestroyed()
         ? inst.viewCoordinator.overlayView.webContents.id
         : -1;
+      const dockId = !inst.viewCoordinator.dockView.webContents.isDestroyed()
+        ? inst.viewCoordinator.dockView.webContents.id
+        : -1;
       if (
         wcId === shellId ||
         wcId === overlayId ||
+        wcId === dockId ||
         inst.tabManager.isInternalSettingsWebContents(wcId)
       ) {
         return true;
@@ -201,33 +207,43 @@ if (!gotLock) {
 
   function buildSnapshot(
     inst: BrowserInstance,
-    audience: SnapshotAudience = 'full'
+    audience: SnapshotAudience = 'full',
+    precomputedTabs?: ReturnType<TabManager['getTabs']>
   ): BrowserSnapshot {
     const settings = stateStore.getSettings();
     const mode = inst.overlayMode;
-    const isFull = audience === 'full' || audience === 'settings';
+    const effectiveAudience: SnapshotAudience =
+      audience === 'overlay' && mode === 'settings-modal' ? 'full' : audience;
+    const isFull = effectiveAudience === 'full' || effectiveAudience === 'settings';
+    const isDock = effectiveAudience === 'dock';
     const isCommandOverlay =
-      audience === 'overlay' && (mode === 'command-new' || mode === 'command-edit');
+      effectiveAudience === 'overlay' && (mode === 'command-new' || mode === 'command-edit');
     const includeBookmarks = isFull || isCommandOverlay;
     const includeHistory = isFull || isCommandOverlay;
     const includeDownloads =
       isFull ||
-      audience === 'shell' ||
-      (audience === 'overlay' && (mode === 'downloads' || mode === 'quick-settings'));
-    const includeExtensions = isFull || audience === 'shell';
+      effectiveAudience === 'shell' ||
+      (effectiveAudience === 'overlay' && (mode === 'downloads' || mode === 'quick-settings'));
+    const includeExtensions = isFull || effectiveAudience === 'shell';
     const includeCredentials =
       isFull ||
-      (audience === 'overlay' &&
+      (effectiveAudience === 'overlay' &&
         (mode === 'password-prompt' || mode === 'autofill-picker'));
-    const includeDevices = isFull || (audience === 'overlay' && mode === 'device-picker');
+    const includeDevices = isFull || (effectiveAudience === 'overlay' && mode === 'device-picker');
 
     return {
-      tabs: inst.tabManager.getTabs(),
+      tabs: precomputedTabs ?? inst.tabManager.getTabs(),
       activeTabId: inst.tabManager.getActiveTabId(),
       essentials: stateStore.getEssentials(),
       settings,
       overlayMode: inst.overlayMode,
+      commandSeed: effectiveAudience === 'overlay' ? inst.commandSeed : null,
+      topBarScrollPhase: inst.viewCoordinator.getTopBarScrollPhase(),
+      dockHoverOpen: isDock || isFull || effectiveAudience === 'overlay'
+        ? inst.viewCoordinator.getDockHoverOpen()
+        : false,
       isMaximized: inst.windowManager.isMaximized(),
+      isWindowFocused: inst.windowManager.isWindowFocused(),
       isIncognito: inst.isIncognito,
       effectiveDark: computeEffectiveDark(),
       isGpuPaused: inst.windowManager.isGpuPaused(),
@@ -245,7 +261,6 @@ if (!gotLock) {
       downloads: includeDownloads ? downloadManager?.getDownloads(inst.sessionTag) ?? [] : [],
       savedCredentials:
         includeCredentials && !inst.isIncognito ? passwordVault?.listMetadata() ?? [] : [],
-      geminiApiKeyConfigured: geminiService?.isConfigured() ?? false,
       pendingPasswordPrompt:
         includeCredentials && !inst.isIncognito
           ? passwordVault?.getPendingPrompt(inst.id) ?? null
@@ -285,14 +300,39 @@ if (!gotLock) {
     // only the fields it can actually display, and the full payload is built
     // once even when several settings tabs are open.
     const shellWc = inst.windowManager.win.webContents;
+    const tabs = inst.tabManager.getTabs();
+    const settings = stateStore.getSettings();
+    const essentials = stateStore.getEssentials();
+    inst.viewCoordinator.setDockItemCounts(
+      tabs.length,
+      settings.essentialsEnabled ? essentials.length : 0
+    );
+
+    const prevTabCount = lastTabCountByInstance.get(inst.id);
+    const transitionedZero =
+      prevTabCount === undefined
+        ? tabs.length === 0
+        : (prevTabCount === 0) !== (tabs.length === 0);
+    lastTabCountByInstance.set(inst.id, tabs.length);
+
     if (!shellWc.isDestroyed()) {
-      shellWc.send(IPC_CHANNELS.SNAPSHOT_UPDATE, buildSnapshot(inst, 'shell'));
+      shellWc.send(IPC_CHANNELS.SNAPSHOT_UPDATE, buildSnapshot(inst, 'shell', tabs));
     }
 
-    if (includeOverlay) {
+    const dockWc = inst.viewCoordinator.dockView.webContents;
+    if (!dockWc.isDestroyed()) {
+      if (inst.viewCoordinator.isDockVisible()) {
+        dockNeedsSyncByInstance.delete(inst.id);
+        dockWc.send(IPC_CHANNELS.SNAPSHOT_UPDATE, buildSnapshot(inst, 'dock', tabs));
+      } else {
+        dockNeedsSyncByInstance.add(inst.id);
+      }
+    }
+
+    if (includeOverlay || transitionedZero) {
       const overlayWc = inst.viewCoordinator.overlayView.webContents;
       if (!overlayWc.isDestroyed()) {
-        overlayWc.send(IPC_CHANNELS.SNAPSHOT_UPDATE, buildSnapshot(inst, 'overlay'));
+        overlayWc.send(IPC_CHANNELS.SNAPSHOT_UPDATE, buildSnapshot(inst, 'overlay', tabs));
       }
     }
 
@@ -300,7 +340,7 @@ if (!gotLock) {
       .getInternalSettingsWebContents()
       .filter((wc) => !wc.isDestroyed());
     if (settingWcs.length > 0) {
-      const fullSnapshot = buildSnapshot(inst, 'full');
+      const fullSnapshot = buildSnapshot(inst, 'full', tabs);
       for (const wc of settingWcs) {
         wc.send(IPC_CHANNELS.SNAPSHOT_UPDATE, fullSnapshot);
       }
@@ -333,6 +373,9 @@ if (!gotLock) {
   }
 
   function setOverlayMode(inst: BrowserInstance, next: OverlayMode): void {
+    if (inst.overlayMode === 'settings-modal' && next !== 'settings-modal') {
+      inst.tabManager.setShortcutCapture(false);
+    }
     if (inst.overlayMode === 'device-picker' && next !== 'device-picker') {
       webDeviceBridge?.cancelPendingForInstance(inst.id, false);
     }
@@ -341,6 +384,9 @@ if (!gotLock) {
     }
     if (next !== 'autofill-picker') {
       inst.pendingAutofill = null;
+    }
+    if (next === 'none') {
+      inst.commandSeed = null;
     }
 
     inst.overlayMode = next;
@@ -357,22 +403,30 @@ if (!gotLock) {
     if (!overlayWc.isDestroyed()) {
       overlayWc.send(IPC_CHANNELS.SNAPSHOT_UPDATE, buildSnapshot(inst, 'overlay'));
     }
+    if (dockNeedsSyncByInstance.has(inst.id) && inst.viewCoordinator.isDockVisible()) {
+      const dockWc = inst.viewCoordinator.dockView.webContents;
+      if (!dockWc.isDestroyed()) {
+        dockNeedsSyncByInstance.delete(inst.id);
+        dockWc.send(IPC_CHANNELS.SNAPSHOT_UPDATE, buildSnapshot(inst, 'dock'));
+      }
+    }
+    inst.commandSeed = null;
 
-    if (inst.overlayMode === 'none') {
-      inst.viewCoordinator.focusActiveTabOrShell();
-    } else if (inst.overlayMode !== 'autofill-picker') {
-      inst.viewCoordinator.focusOverlay();
+    if (inst.windowManager.isWindowFocused()) {
+      if (inst.overlayMode === 'none') {
+        inst.viewCoordinator.focusActiveTabOrShell();
+      } else if (inst.overlayMode !== 'autofill-picker') {
+        inst.viewCoordinator.focusOverlay();
+      }
     }
     broadcastToInstance(inst);
   }
 
   function cycleSidebarMode(_inst: BrowserInstance): void {
-    const order: SidebarMode[] = ['expanded', 'mini', 'compact'];
-    const current = stateStore.getSettings().sidebarMode;
-    const next = order[(order.indexOf(current) + 1) % order.length];
-    stateStore.updateSettings({ sidebarMode: next });
+    stateStore.updateSettings({ sidebarMode: 'expanded' });
     for (const item of instances.values()) {
-      if (next !== 'compact' && item.overlayMode === 'hover-sidebar') {
+      item.viewCoordinator.setDockHoverOpen(false);
+      if (item.overlayMode === 'hover-sidebar') {
         setOverlayMode(item, 'none');
         continue;
       }
@@ -412,7 +466,11 @@ if (!gotLock) {
         )
     );
 
-    const viewCoordinator = new ViewCoordinator(windowManager.win);
+    const viewCoordinator = new ViewCoordinator(windowManager.win, () => {
+      if (instRef && !instRef.windowManager.win.isDestroyed()) {
+        sendSnapshot(instRef, true);
+      }
+    });
 
     const tabManager = new TabManager({
       stateStore,
@@ -447,6 +505,7 @@ if (!gotLock) {
       viewCoordinator,
       tabManager,
       overlayMode: 'none',
+      commandSeed: null,
       pendingAutofill: null
     };
 
@@ -456,10 +515,15 @@ if (!gotLock) {
       if (primaryInstanceId === null) {
         primaryInstanceId = instRef.id;
       }
-      windowManager.win.on('focus', () => {
-        lastNormalInstanceId = instRef.id;
-      });
     }
+    windowManager.win.on('focus', () => {
+      if (!isIncognito) {
+        lastNormalInstanceId = instRef.id;
+      }
+      if (instRef.overlayMode === 'none' && !instRef.tabManager.getActiveTabId()) {
+        instRef.viewCoordinator.focusOverlay();
+      }
+    });
 
     windowManager.win.on('closed', () => {
       if (!instRef.isIncognito && !isQuitting) {
@@ -474,6 +538,8 @@ if (!gotLock) {
         }
       }
       cancelScheduledBroadcast(instRef.id);
+      lastTabCountByInstance.delete(instRef.id);
+      dockNeedsSyncByInstance.delete(instRef.id);
       instances.delete(instRef.id);
       if (primaryInstanceId === instRef.id) {
         primaryInstanceId = null;
@@ -496,11 +562,29 @@ if (!gotLock) {
       }
     });
 
+    windowManager.win.on('blur', () => {
+      let changed = false;
+      if (instRef.overlayMode === 'floating-topbar' || instRef.overlayMode === 'hover-sidebar') {
+        setOverlayMode(instRef, 'none');
+        changed = true;
+      }
+      if (instRef.viewCoordinator.getDockHoverOpen()) {
+        instRef.viewCoordinator.setDockHoverOpen(false);
+        changed = true;
+      }
+      if (changed) {
+        broadcastToInstance(instRef);
+      }
+    });
+
     windowManager.win.webContents.on('before-input-event', (event, input) => {
       tabManager.handleAcceleratorInput(event, input, windowManager.win.webContents);
     });
     viewCoordinator.overlayView.webContents.on('before-input-event', (event, input) => {
       tabManager.handleAcceleratorInput(event, input, viewCoordinator.overlayView.webContents);
+    });
+    viewCoordinator.dockView.webContents.on('before-input-event', (event, input) => {
+      tabManager.handleAcceleratorInput(event, input, viewCoordinator.dockView.webContents);
     });
 
     if (!isSmokeTest) {
@@ -509,7 +593,14 @@ if (!gotLock) {
       });
     }
 
-    await Promise.all([windowManager.loadShell(), viewCoordinator.loadOverlay()]);
+    await Promise.all([
+      windowManager.loadShell(),
+      viewCoordinator.loadOverlay(),
+      viewCoordinator.loadDock()
+    ]);
+    if (!instRef.tabManager.getActiveTabId() && instRef.overlayMode === 'none') {
+      instRef.viewCoordinator.focusOverlay();
+    }
     broadcastToInstance(instRef);
     return instRef;
   }
@@ -568,14 +659,12 @@ if (!gotLock) {
       (wc) => resolveInstanceByWebviewWc(wc.id)?.windowManager.win ?? null,
       () => broadcastAllInstances()
     );
-    await WidevineService.initialize(sitePermissionManager, () => broadcastAllInstances());
+    WidevineService.configureSession(session.defaultSession, sitePermissionManager);
 
-    registerMediaProtocolHandler(() => stateStore.getSettings().theme.background.mediaPath);
     transparencyStore = new TransparencyStore(stateStore, () => computeEffectiveDark());
     nativeTheme.themeSource = stateStore.getSettings().theme.colorScheme;
 
     passwordVault = new PasswordVault();
-    geminiService = new GeminiService();
 
     blockerService = new BlockerService(
       stateStore,
@@ -637,8 +726,6 @@ if (!gotLock) {
       () => broadcastAllInstances()
     );
 
-    await extensionManager.initialize(!isSmokeTest);
-
     tabSleeper = new TabSleeper(stateStore, (maxIdleMs) => {
       for (const inst of instances.values()) {
         inst.tabManager.sleepIdleTabs(maxIdleMs);
@@ -660,7 +747,6 @@ if (!gotLock) {
       webDeviceBridge,
       extensionManager,
       passwordVault,
-      geminiService,
       siteDataManager,
       sitePermissionManager,
       downloadManager,
@@ -679,14 +765,22 @@ if (!gotLock) {
     disposeIpcHandlers = registerIpcHandlers(ctx);
 
     const mainInst = await createBrowserInstance(false);
-    if (!isSmokeTest && stateStore.getSettings().restoreSessionOnStartup) {
-      mainInst.tabManager.restoreSession(stateStore.getSessionSnapshot());
-    }
 
     if (isSmokeTest) {
+      await extensionManager.initialize(false);
+      await blockerService.loadCachedEngineAsync();
+      const { runSmokeSuite } = await import('./smoke/runSmokeSuite');
       await runSmokeSuite(ctx, mainInst);
       return;
     }
+
+    if (stateStore.getSettings().restoreSessionOnStartup) {
+      mainInst.tabManager.restoreSession(stateStore.getSessionSnapshot());
+    }
+
+    void WidevineService.initializeComponentsAsync(() => broadcastAllInstances());
+    void blockerService.loadCachedEngineAsync();
+    void extensionManager.initialize(true);
 
     const launchUrl = extractLaunchUrlFromArgv(process.argv);
     if (launchUrl) {

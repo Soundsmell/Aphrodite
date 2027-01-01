@@ -23,6 +23,7 @@ export const IPC_CHANNELS = {
   TAB_REOPEN_CLOSED: 'aphrodite:tab:reopen-closed',
   TAB_DUPLICATE: 'aphrodite:tab:duplicate',
   TAB_MOVE: 'aphrodite:tab:move',
+  TAB_GET_PREVIEW: 'tab:get-preview',
   ESSENTIAL_OPEN: 'aphrodite:essential:open',
   ESSENTIAL_CONTEXT_MENU: 'aphrodite:essential:context-menu',
 
@@ -36,22 +37,24 @@ export const IPC_CHANNELS = {
   SIDEBAR_CYCLE: 'aphrodite:sidebar:cycle',
   SIDEBAR_SET: 'aphrodite:sidebar:set',
   SIDEBAR_WIDTH_PREVIEW: 'aphrodite:sidebar:width-preview',
+  DOCK_SET_HOVER: 'dock:set-hover',
   OVERLAY_OPEN: 'aphrodite:overlay:open',
   OVERLAY_CLOSE: 'aphrodite:overlay:close',
+  OVERLAY_FOCUS_STANDBY: 'overlay:focus-standby',
 
   SETTINGS_UPDATE: 'aphrodite:settings:update',
   SHORTCUT_CAPTURE: 'aphrodite:settings:shortcut-capture',
   SETTINGS_OPEN_TAB: 'aphrodite:settings:open-tab',
   THEME_UPDATE: 'aphrodite:theme:update',
   SITE_TRANSPARENCY_TOGGLE: 'aphrodite:site-transparency:toggle',
-  BACKGROUND_PICK_MEDIA: 'aphrodite:background:pick-media',
-  BACKGROUND_CLEAR_MEDIA: 'aphrodite:background:clear-media',
   FAVICON_DATA_URL: 'aphrodite:favicon:data-url',
+  SEARCH_SUGGEST: 'aphrodite:search:suggest',
 
   ADBLOCK_TOGGLE_SITE: 'aphrodite:adblock:toggle-site',
   ADBLOCK_REMOVE_WHITELIST: 'aphrodite:adblock:remove-whitelist',
   ADBLOCK_UPDATE_FILTERS: 'aphrodite:adblock:update-filters',
   ADBLOCK_SYNC_SCRIPTLETS: 'aphrodite:adblock:sync-scriptlets',
+  ADBLOCK_ASYNC_SCRIPTLETS: 'aphrodite:adblock:async-scriptlets',
 
   DEVICE_PICK_RESOLVE: 'aphrodite:device:resolve',
   DEVICE_PERMISSION_REVOKE: 'aphrodite:device:revoke',
@@ -87,9 +90,6 @@ export const IPC_CHANNELS = {
   PASSWORD_AUTOFILL_SELECT: 'aphrodite:password:autofill-select',
   PASSWORD_DELETE: 'aphrodite:password:delete',
   PASSWORD_REVEAL: 'aphrodite:password:reveal',
-  GEMINI_SET_KEY: 'aphrodite:gemini:set-key',
-  GEMINI_CLEAR_KEY: 'aphrodite:gemini:clear-key',
-  GEMINI_ASK: 'aphrodite:gemini:ask',
 
   BACKUP_EXPORT: 'aphrodite:backup:export',
   BACKUP_IMPORT: 'aphrodite:backup:import',
@@ -98,6 +98,7 @@ export const IPC_CHANNELS = {
   WEBVIEW_PASSWORD_SUBMITTED: 'aphrodite:webview:password-submitted',
   WEBVIEW_PASSWORD_FIELD_FOCUS: 'aphrodite:webview:password-field-focus',
   WEBVIEW_FILL_CREDENTIAL: 'aphrodite:webview:fill-credential',
+  WEBVIEW_SCROLL_STATE: 'aphrodite:webview:scroll-state',
 
   WINDOW_NEW: 'aphrodite:window:new',
   WINDOW_NEW_INCOGNITO: 'aphrodite:window:new-incognito',
@@ -119,6 +120,7 @@ export interface AphroditeAPI {
   reopenClosedTab: () => Promise<void>;
   duplicateTab: (tabId: string) => Promise<void>;
   moveTab: (tabId: string, index: number) => Promise<void>;
+  getTabPreview: (tabId: string) => Promise<string | null>;
   sleepTab: (tabId: string) => Promise<void>;
   toggleMuteTab: (tabId: string) => Promise<void>;
   togglePinEssential: (tabId: string) => Promise<void>;
@@ -135,17 +137,18 @@ export interface AphroditeAPI {
   cycleSidebarMode: () => Promise<void>;
   setSidebarMode: (mode: SidebarMode) => Promise<void>;
   previewSidebarWidth: (width: number) => Promise<void>;
-  openOverlay: (mode: Exclude<OverlayMode, 'none'>) => Promise<void>;
+  setDockHover: (open: boolean) => Promise<void>;
+  openOverlay: (mode: Exclude<OverlayMode, 'none'>, seed?: string) => Promise<void>;
   closeOverlay: () => Promise<void>;
+  focusZeroTabSearch: () => Promise<void>;
 
   updateSettings: (partial: Partial<BrowserSettings>) => Promise<void>;
   setShortcutCapture: (enabled: boolean) => Promise<void>;
   openSettingsTab: () => Promise<void>;
   updateTheme: (partial: Partial<ThemeConfig>) => Promise<void>;
   toggleSiteTransparency: () => Promise<void>;
-  pickBackgroundMedia: (kind: 'image' | 'video') => Promise<boolean>;
-  clearBackgroundMedia: () => Promise<void>;
   fetchFaviconDataUrl: (faviconUrl: string) => Promise<string | null>;
+  fetchSearchSuggestions: (query: string) => Promise<string[]>;
 
   toggleSiteAdblock: () => Promise<void>;
   removeAdblockWhitelist: (hostname: string) => Promise<void>;
@@ -188,9 +191,6 @@ export interface AphroditeAPI {
   selectAutofillCredential: (credentialId: string | null) => Promise<void>;
   deleteSavedCredential: (credentialId: string) => Promise<void>;
   revealSavedCredential: (credentialId: string) => Promise<string | null>;
-  setGeminiApiKey: (apiKey: string) => Promise<boolean>;
-  clearGeminiApiKey: () => Promise<void>;
-  askGemini: (prompt: string) => Promise<string>;
 
   exportSettingsBackup: () => Promise<boolean>;
   importSettingsBackup: () => Promise<boolean>;

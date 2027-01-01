@@ -25,8 +25,10 @@ function readExtensionIconDataUrl(ext: Electron.Extension): string {
     }
     if (!relPath) return '';
 
-    const resolved = path.resolve(ext.path, relPath.replace(/^\/+/, ''));
-    if (!resolved.startsWith(path.resolve(ext.path)) || !fs.existsSync(resolved)) {
+    const baseDir = path.resolve(ext.path);
+    const resolved = path.resolve(baseDir, relPath.replace(/^\/+/, ''));
+    const rel = path.relative(baseDir, resolved);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel) || !fs.existsSync(resolved)) {
       return '';
     }
     const extName = path.extname(resolved).toLowerCase();
@@ -51,6 +53,8 @@ export class ExtensionManager {
   private chromeExtensions: ElectronChromeExtensions | null = null;
   private initialized = false;
   private extensionInfoCache: InstalledExtensionInfo[] | null = null;
+  private readonly pendingTabs = new Set<Electron.WebContents>();
+  private pendingSelectedTab: Electron.WebContents | null = null;
 
   constructor(
     private readonly getWindow: () => BrowserWindow,
@@ -70,9 +74,9 @@ export class ExtensionManager {
     this.initialized = true;
 
     const ses = session.defaultSession;
-    fs.mkdirSync(this.extensionsDir, { recursive: true });
 
     try {
+      await fs.promises.mkdir(this.extensionsDir, { recursive: true });
       ElectronChromeExtensions.handleCRXProtocol(ses);
 
       this.chromeExtensions = new ElectronChromeExtensions({
@@ -94,6 +98,18 @@ export class ExtensionManager {
         }
       });
 
+      // Register tabs opened before background extension initialization finished.
+      for (const wc of this.pendingTabs) {
+        if (!wc.isDestroyed()) {
+          this.addTab(wc);
+        }
+      }
+      this.pendingTabs.clear();
+      if (this.pendingSelectedTab && !this.pendingSelectedTab.isDestroyed()) {
+        this.selectTab(this.pendingSelectedTab);
+      }
+      this.pendingSelectedTab = null;
+
       const extApi = ses.extensions;
       const handleExtensionsChanged = () => {
         this.extensionInfoCache = null;
@@ -110,6 +126,8 @@ export class ExtensionManager {
           allowUnpackedExtensions: false,
           autoUpdate: false
         });
+        this.extensionInfoCache = null;
+        this.onExtensionsChanged();
       }
     } catch (err) {
       console.warn('[ExtensionManager] Initialization warning:', err);
@@ -117,22 +135,42 @@ export class ExtensionManager {
   }
 
   addTab(wc: Electron.WebContents): void {
+    if (!this.chromeExtensions) {
+      if (!wc.isDestroyed()) {
+        this.pendingTabs.add(wc);
+        wc.once('destroyed', () => {
+          this.pendingTabs.delete(wc);
+          if (this.pendingSelectedTab === wc) this.pendingSelectedTab = null;
+        });
+      }
+      return;
+    }
     try {
-      this.chromeExtensions?.addTab(wc, this.getWindow());
+      this.chromeExtensions.addTab(wc, this.getWindow());
     } catch {
       // Ignore if already tracked or destroyed
     }
   }
 
   selectTab(wc: Electron.WebContents): void {
+    if (!this.chromeExtensions) {
+      if (!wc.isDestroyed()) {
+        this.pendingSelectedTab = wc;
+      }
+      return;
+    }
     try {
-      this.chromeExtensions?.selectTab(wc);
+      this.chromeExtensions.selectTab(wc);
     } catch {
       // Ignore
     }
   }
 
   removeTab(wc: Electron.WebContents): void {
+    this.pendingTabs.delete(wc);
+    if (this.pendingSelectedTab === wc) {
+      this.pendingSelectedTab = null;
+    }
     try {
       this.chromeExtensions?.removeTab(wc);
     } catch {

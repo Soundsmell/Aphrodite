@@ -1,10 +1,22 @@
-import { contextBridge, ipcRenderer, webFrame } from 'electron';
+import { ipcRenderer, webFrame } from 'electron';
 import { IPC_CHANNELS } from '@shared/ipc/channels';
 import { buildUaDataOverrideScript } from '@shared/utils/userAgent';
 
 interface SyncScriptletBundle {
   css?: string;
   script?: string;
+}
+
+const YOUTUBE_HOST_RE = /(^|\.)youtube\.com$|(^|\.)youtu\.be$|(^|\.)youtube-nocookie\.com$/i;
+
+function applyScriptletBundle(bundle: SyncScriptletBundle | null): void {
+  if (!bundle) return;
+  if (bundle.css) {
+    webFrame.insertCSS(bundle.css, { cssOrigin: 'user' });
+  }
+  if (bundle.script) {
+    void webFrame.executeJavaScript(bundle.script);
+  }
 }
 
 function isSecureAutofillOrigin(): boolean {
@@ -27,27 +39,41 @@ function isSecureAutofillOrigin(): boolean {
 // Google's sign-in flow rejects Electron's UA client hints even when the
 // navigation User-Agent string itself has been cleaned.
 try {
-  if (typeof window !== 'undefined' && /^https?:/i.test(window.location.protocol)) {
+  if (
+    typeof window !== 'undefined' &&
+    (window.location.protocol === 'https:' || window.location.protocol === 'http:')
+  ) {
     void webFrame.executeJavaScript(buildUaDataOverrideScript());
   }
 } catch {
   // Ignore on restricted frames
 }
 
-// 1. Synchronous document_start cosmetic CSS + YouTube MAIN-world ad scriptlet injection.
+// 1. Document-start adblock cosmetic CSS & YouTube MAIN-world scriptlet injection.
+// Only YouTube hosts use synchronous IPC so the player ad shield runs before player init;
+// all other top-level HTTP(S) pages use non-blocking async IPC and skip subframes/iframes.
 try {
-  const currentHref = typeof window !== 'undefined' ? window.location.href : '';
-  if (currentHref && /^https?:\/\//i.test(currentHref)) {
-    const bundle = ipcRenderer.sendSync(
-      IPC_CHANNELS.ADBLOCK_SYNC_SCRIPTLETS,
-      currentHref
-    ) as SyncScriptletBundle | null;
-
-    if (bundle?.css) {
-      webFrame.insertCSS(bundle.css, { cssOrigin: 'user' });
-    }
-    if (bundle?.script) {
-      void webFrame.executeJavaScript(bundle.script);
+  if (typeof window !== 'undefined') {
+    const protocol = window.location.protocol;
+    if (protocol === 'https:' || protocol === 'http:') {
+      const currentHref = window.location.href;
+      const hostname = window.location.hostname;
+      if (hostname && YOUTUBE_HOST_RE.test(hostname)) {
+        const bundle = ipcRenderer.sendSync(
+          IPC_CHANNELS.ADBLOCK_SYNC_SCRIPTLETS,
+          currentHref
+        ) as SyncScriptletBundle | null;
+        applyScriptletBundle(bundle);
+      } else if (window === window.top) {
+        void ipcRenderer
+          .invoke(IPC_CHANNELS.ADBLOCK_ASYNC_SCRIPTLETS, currentHref)
+          .then((bundle: SyncScriptletBundle | null) => {
+            applyScriptletBundle(bundle);
+          })
+          .catch(() => {
+            // Ignore if frame navigated away or closed
+          });
+      }
     }
   }
 } catch {
@@ -75,7 +101,7 @@ function setInputValueSafely(input: HTMLInputElement, val: string): void {
 function findUsernameInput(scope: ParentNode, passwordInput: HTMLInputElement): HTMLInputElement | null {
   const candidates = Array.from(
     scope.querySelectorAll<HTMLInputElement>(
-      'input[autocomplete="username"], input[type="email"], input[name*="user" i], input[name*="login" i], input[name*="id" i], input[type="text"], input:not([type])'
+      'input[autocomplete="username"], input[type="email"], input[name*="user" i], input[name*="login" i], input[type="text"], input:not([type])'
     )
   ).filter((el) => el !== passwordInput && !el.disabled && el.getClientRects().length > 0);
 
@@ -104,10 +130,81 @@ if (typeof window !== 'undefined') {
     { capture: true, passive: true }
   );
 
+  if (window === window.top) {
+    let isCollapsed = false;
+    let lastTransitionAt = 0;
+    let rafId = 0;
+    let trailingTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearTrailingTimer = (): void => {
+      if (trailingTimer) {
+        clearTimeout(trailingTimer);
+        trailingTimer = null;
+      }
+    };
+
+    const resetScrollState = (): void => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      clearTrailingTimer();
+      if (isCollapsed) {
+        isCollapsed = false;
+        lastTransitionAt = performance.now();
+        ipcRenderer.send(IPC_CHANNELS.WEBVIEW_SCROLL_STATE, false);
+      }
+    };
+
+    const flushScrollState = (): void => {
+      rafId = 0;
+      const now = performance.now();
+      const elapsed = now - lastTransitionAt;
+      if (elapsed < 320) {
+        if (!trailingTimer) {
+          trailingTimer = setTimeout(() => {
+            trailingTimer = null;
+            flushScrollState();
+          }, Math.ceil(320 - elapsed));
+        }
+        return;
+      }
+      clearTrailingTimer();
+
+      const currentY = window.scrollY || 0;
+      if (!isCollapsed && currentY > 64) {
+        isCollapsed = true;
+        lastTransitionAt = now;
+        ipcRenderer.send(IPC_CHANNELS.WEBVIEW_SCROLL_STATE, true);
+      } else if (isCollapsed && currentY <= 8) {
+        isCollapsed = false;
+        lastTransitionAt = now;
+        ipcRenderer.send(IPC_CHANNELS.WEBVIEW_SCROLL_STATE, false);
+      }
+    };
+
+    const scheduleFlush = (): void => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(flushScrollState);
+    };
+
+    window.addEventListener('scroll', scheduleFlush, { passive: true });
+    window.addEventListener('popstate', resetScrollState, { passive: true });
+    window.addEventListener('hashchange', resetScrollState, { passive: true });
+    window.addEventListener('pageshow', resetScrollState, { passive: true });
+  }
+
   if (window === window.top && isSecureAutofillOrigin()) {
+    const clearLastFocused = (): void => {
+      lastFocusedField = null;
+    };
+    window.addEventListener('pagehide', clearLastFocused, { passive: true });
+    window.addEventListener('popstate', clearLastFocused, { passive: true });
+
     window.addEventListener(
       'focusin',
       (ev) => {
+        if (!ev.isTrusted) return;
         const target = ev.target;
         if (!(target instanceof HTMLInputElement)) return;
         const form = target.form ?? target.closest('form');
@@ -117,8 +214,18 @@ if (typeof window !== 'undefined') {
         if (target.type !== 'password' && target.type !== 'email' && target.type !== 'text') {
           return;
         }
-        lastFocusedField = target;
         const rect = target.getBoundingClientRect();
+        if (
+          rect.width <= 0 ||
+          rect.height <= 0 ||
+          rect.bottom <= 0 ||
+          rect.top >= window.innerHeight ||
+          rect.right <= 0 ||
+          rect.left >= window.innerWidth
+        ) {
+          return;
+        }
+        lastFocusedField = target;
         ipcRenderer.send(IPC_CHANNELS.WEBVIEW_PASSWORD_FIELD_FOCUS, {
           x: Math.round(rect.left),
           y: Math.round(rect.bottom),
@@ -132,6 +239,7 @@ if (typeof window !== 'undefined') {
     window.addEventListener(
       'submit',
       (ev) => {
+        if (ev.defaultPrevented) return;
         const form = ev.target;
         if (!(form instanceof HTMLFormElement)) return;
         const pwInput = form.querySelector<HTMLInputElement>('input[type="password"]');
@@ -152,14 +260,19 @@ if (typeof window !== 'undefined') {
       IPC_CHANNELS.WEBVIEW_FILL_CREDENTIAL,
       (_event, payload: { username?: string; password?: string } | null) => {
         if (!payload || typeof payload.password !== 'string') return;
-        const scope: ParentNode =
-          lastFocusedField?.form ?? lastFocusedField?.closest('form') ?? document;
+        const focused = lastFocusedField?.isConnected ? lastFocusedField : null;
+        if (!focused) {
+          lastFocusedField = null;
+          return;
+        }
+        const form = focused.form ?? focused.closest('form');
         const pwInput =
-          (lastFocusedField?.type === 'password' ? lastFocusedField : null) ??
-          scope.querySelector<HTMLInputElement>('input[type="password"]');
-        if (!pwInput) return;
+          (focused.type === 'password' ? focused : null) ??
+          form?.querySelector<HTMLInputElement>('input[type="password"]') ??
+          null;
+        if (!pwInput || !pwInput.isConnected) return;
 
-        const userInput = findUsernameInput(scope, pwInput);
+        const userInput = form ? findUsernameInput(form, pwInput) : null;
         if (userInput && typeof payload.username === 'string') {
           setInputValueSafely(userInput, payload.username);
         }
@@ -168,8 +281,3 @@ if (typeof window !== 'undefined') {
     );
   }
 }
-
-// Isolated preload for webview tabs (Layer 2).
-contextBridge.exposeInMainWorld('__aphroditeWebview', {
-  version: '0.4.0'
-});

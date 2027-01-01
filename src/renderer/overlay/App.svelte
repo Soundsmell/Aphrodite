@@ -1,29 +1,33 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { Spring } from 'svelte/motion';
+  import type { TransitionConfig } from 'svelte/transition';
   import {
     Bookmark,
+    ChevronLeft,
+    ChevronRight,
     Download,
     EyeOff,
     FolderOpen,
+    Globe,
     KeyRound,
     Layers,
+    Lock,
     Maximize2,
     Minimize2,
     Minus,
     Palette,
     Plus,
     Power,
+    RotateCw,
     Search,
     Settings,
     ShieldCheck,
     Sparkles,
+    Star,
     X
   } from 'lucide-svelte';
-  import {
-    DEFAULT_SHORTCUT_BINDINGS,
-    type BrowserSnapshot,
-    type SearchMode
-  } from '@shared/types/settings';
+  import { DEFAULT_SHORTCUT_BINDINGS, type BrowserSnapshot } from '@shared/types/settings';
   import { matchesShortcut } from '@shared/utils/shortcuts';
   import { MOTION_PRESETS } from '@shared/utils/motion';
   import {
@@ -32,56 +36,228 @@
     isInternalSettingsUrl
   } from '@shared/utils/url';
   import FaviconBadge from '../components/FaviconBadge.svelte';
-  import GeminiAnswer from '../components/GeminiAnswer.svelte';
   import GlassColorPicker from '../components/GlassColorPicker.svelte';
   import SegmentedControl from '../components/SegmentedControl.svelte';
-  import { tintHexToShellRgb } from '../shell/chameleon';
+  import SettingsModal from '../settings/SettingsModal.svelte';
   import {
-    BACKGROUND_TYPES,
+    ACCENT_SWATCHES,
+    buildAccentCssVars,
     COLOR_SCHEMES,
-    LIGHT_VARIANTS,
     MATERIALS,
-    MESH_PRESETS,
-    patchThemeBackground,
-    patchThemeMesh,
-    SEARCH_ENGINES,
-    SIDEBAR_MODES,
-    TINT_SWATCHES
+    SCROLL_TOPBAR_MODES,
+    DOCK_NEWTAB_POSITIONS,
+    SIDEBAR_POSITIONS
   } from '../components/studioOptions';
   import {
     backdropFade,
     commandIn,
     commandOut,
-    drawerIn,
-    drawerOut,
+    createSpringEasing,
+    modalIn,
+    modalOut,
     popoverIn,
-    popoverOut,
-    tabRowTransition
+    popoverOut
   } from '../transitions/spring';
+  import { isMotionReduced } from '../utils/motion';
+
+  const isDockSurface =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('surface') === 'dock';
+
+  const DOCK_CAPSULE_PAD_Y = 4;
+  const DOCK_SLOT_STRIDE = 48;
+  const DOCK_SLOT_HALF = DOCK_SLOT_STRIDE / 2;
+  const DOCK_PILL_HEIGHT = 48;
+  const DOCK_PILL_HALF = DOCK_PILL_HEIGHT / 2;
+  const springNotch = createSpringEasing(0.86, 14, 3);
+
+  const springPreview = createSpringEasing(0.86, 16, 4);
+
+  function easeOutDock(t: number): number {
+    const f = 1 - t;
+    return 1 - f * f * f;
+  }
+
+  function easeInOutNotch(t: number): number {
+    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  }
+
+  function dockMotionDuration(duration: number, node?: Element): number {
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const animationsDisabled = Boolean(node?.closest?.('[data-animations="off"]'));
+    return reduced || animationsDisabled || document.hidden ? 0 : duration;
+  }
+
+  function previewCardIn(
+    node: Element,
+    { fromX = -20 }: { fromX?: number } = {}
+  ): TransitionConfig {
+    return {
+      duration: dockMotionDuration(240, node),
+      css: (t) => {
+        const s = springPreview(t);
+        const o = t >= 0.25 ? 1 : easeOutDock(Math.max(0, t / 0.25));
+        const x = (1 - s) * fromX;
+        const sx = 0.86 + 0.14 * s;
+        const sy = 0.90 + 0.10 * s;
+        return `opacity: ${o}; transform: translate3d(${x}px, -50%, 0) scale(${sx}, ${sy});`;
+      }
+    };
+  }
+
+  function previewCardOut(
+    node: Element,
+    { fromX = -20 }: { fromX?: number } = {}
+  ): TransitionConfig {
+    return {
+      duration: dockMotionDuration(170, node),
+      css: (t) => {
+        const e = easeOutDock(t);
+        const x = (1 - e) * fromX;
+        const sx = 0.86 + 0.14 * e;
+        const sy = 0.90 + 0.10 * e;
+        return `opacity: ${e}; transform: translate3d(${x}px, -50%, 0) scale(${sx}, ${sy});`;
+      }
+    };
+  }
+
+  function notchIn(node: Element): TransitionConfig {
+    return {
+      duration: dockMotionDuration(320, node),
+      css: (t) => {
+        const s = springNotch(t);
+        const y = (1 - s) * -100;
+        const o = t >= 0.2 ? 1 : easeOutDock(Math.max(0, t / 0.2));
+        return `opacity: ${o}; transform: translate3d(0, ${y}%, 0);`;
+      }
+    };
+  }
+
+  function notchOut(node: Element): TransitionConfig {
+    if (mode !== 'none') {
+      return { duration: 0 };
+    }
+    return {
+      duration: dockMotionDuration(220, node),
+      css: (t) => {
+        const e = easeInOutNotch(t);
+        const y = (1 - e) * -100;
+        return `opacity: ${e}; transform: translate3d(0, ${y}%, 0);`;
+      }
+    };
+  }
+
+  interface HoveredDockItem {
+    kind: 'essential' | 'tab';
+    id: string;
+    index: number;
+    centerY: number;
+  }
 
   let snapshot = $state<BrowserSnapshot | null>(null);
   let commandValue = $state('');
   let commandInput = $state<HTMLInputElement | null>(null);
   let selectedCmdIdx = $state(-1);
-  let studioTab = $state<'surface' | 'background' | 'layout'>('surface');
   let selectedDeviceId = $state<string | null>(null);
+  let remoteSuggestions = $state<string[]>([]);
+  let viewportHeight = $state(typeof window !== 'undefined' ? window.innerHeight : 900);
 
-  type CommandSearchMode = SearchMode;
-  const COMMAND_SEARCH_MODES: { id: CommandSearchMode; label: string }[] = [
-    { id: 'search', label: '일반 검색' },
-    { id: 'google-ai', label: 'Google AI' },
-    { id: 'gemini', label: 'Gemini' }
-  ];
-  let commandSearchMode = $state<CommandSearchMode>('search');
-  let geminiBusy = $state(false);
-  let geminiAnswer = $state('');
-  let geminiError = $state('');
+  const PREVIEW_CACHE_CAP = 24;
+  let dockCapsuleEl = $state<HTMLDivElement | null>(null);
+  let dockTabScrollTop = $state(0);
+  let hoveredDockItem = $state<HoveredDockItem | null>(null);
+  let previewThumbSrc = $state<string | null>(null);
+  const previewCache = new Map<string, string>();
+  let previewReqId = 0;
+  const previewY = new Spring(450, {
+    stiffness: 0.30,
+    damping: 0.76,
+    precision: 0.15
+  });
+  let pillInitialized = false;
+  const pillY = new Spring(DOCK_CAPSULE_PAD_Y + DOCK_SLOT_HALF, {
+    stiffness: 0.22,
+    damping: 0.68,
+    precision: 0.15
+  });
+  const pillDy = $derived(pillY.target - pillY.current);
+  const pillScaleY = $derived(1 + Math.min(0.34, Math.abs(pillDy) * 0.018));
+  const pillScaleX = $derived(1 - Math.min(0.06, Math.abs(pillDy) * 0.003));
+
+  let suggestTimer: ReturnType<typeof setTimeout> | null = null;
+  let suggestReqId = 0;
+  let notchLeaveTimer: ReturnType<typeof setTimeout> | null = null;
 
   const activeTab = $derived(
     snapshot?.tabs.find((t) => t.id === snapshot?.activeTabId) ?? null
   );
   const mode = $derived(snapshot?.overlayMode ?? 'none');
+  const scrollPhase = $derived(snapshot?.topBarScrollPhase ?? 'expanded');
   const theme = $derived(snapshot?.settings.theme);
+  const uiDensity = $derived(theme?.uiDensity ?? 'compact');
+  const sidebarPosition = $derived(theme?.sidebarPosition ?? 'left');
+  const dockNewTabPosition = $derived(theme?.dockNewTabPosition ?? 'top');
+  const topBarHeight = $derived(uiDensity === 'comfortable' ? 44 : 40);
+  const defaultZoomFactor = $derived(snapshot?.settings.defaultZoomFactor ?? 1);
+  const hasDockEssentials = $derived(
+    Boolean(snapshot?.settings.essentialsEnabled && (snapshot?.essentials.length ?? 0) > 0)
+  );
+  const dockEssentials = $derived(
+    hasDockEssentials ? (snapshot?.essentials ?? []) : []
+  );
+  const dockTabs = $derived(snapshot?.tabs ?? []);
+  const topPlusOffset = $derived(
+    dockNewTabPosition === 'top' ? DOCK_SLOT_STRIDE : 0
+  );
+  const dockEssentialStartY = $derived(DOCK_CAPSULE_PAD_Y + topPlusOffset);
+  const dockEssentialsH = $derived(dockEssentials.length * DOCK_SLOT_STRIDE);
+  const dockTabListStartY = $derived(dockEssentialStartY + dockEssentialsH);
+  const plusReservedH = DOCK_SLOT_STRIDE;
+  const dockTabScrollMaxH = $derived(
+    Math.max(
+      DOCK_SLOT_STRIDE,
+      viewportHeight -
+        24 -
+        plusReservedH -
+        dockEssentialsH -
+        DOCK_CAPSULE_PAD_Y * 2
+    )
+  );
+  const dockTabsScrollable = $derived(
+    dockTabs.length * DOCK_SLOT_STRIDE > dockTabScrollMaxH
+  );
+
+  const activePillCenterY = $derived.by((): number | null => {
+    const clampTabPillY = (y: number): number | null => {
+      if (!dockTabsScrollable) return y;
+      const minY = dockTabListStartY + DOCK_PILL_HALF;
+      const maxY = dockTabListStartY + dockTabScrollMaxH - DOCK_PILL_HALF;
+      if (y < minY - 12 || y > maxY + 12) return null;
+      return Math.max(minY, Math.min(maxY, y));
+    };
+
+    if (hoveredDockItem) {
+      if (hoveredDockItem.kind === 'essential') {
+        return dockEssentialStartY + hoveredDockItem.index * DOCK_SLOT_STRIDE + DOCK_SLOT_HALF;
+      }
+      return clampTabPillY(
+        dockTabListStartY + hoveredDockItem.index * DOCK_SLOT_STRIDE + DOCK_SLOT_HALF - dockTabScrollTop
+      );
+    }
+    if (activeTab) {
+      const idx = dockTabs.findIndex((t) => t.id === activeTab.id);
+      if (idx >= 0) {
+        return clampTabPillY(
+          dockTabListStartY + idx * DOCK_SLOT_STRIDE + DOCK_SLOT_HALF - dockTabScrollTop
+        );
+      }
+    }
+    const essIdx = dockEssentials.findIndex((e) => isEssentialActive(e.url));
+    if (essIdx >= 0) {
+      return dockEssentialStartY + essIdx * DOCK_SLOT_STRIDE + DOCK_SLOT_HALF;
+    }
+    return null;
+  });
   const motionPreset = $derived(
     MOTION_PRESETS[snapshot?.settings.animationPreset ?? 'gentle']
   );
@@ -89,26 +265,458 @@
   const pendingPwPrompt = $derived(snapshot?.pendingPasswordPrompt ?? null);
   const pendingAutofill = $derived(snapshot?.pendingAutofill ?? null);
   const isWebTab = $derived(Boolean(activeTab && !isInternalSettingsUrl(activeTab.url)));
+  const isCommandMode = $derived(mode === 'command-new' || mode === 'command-edit');
+  const isZeroTabStandby = $derived(
+    mode === 'none' && (snapshot?.tabs.length ?? 0) === 0 && !snapshot?.isFullscreen
+  );
+  let instantCommandActive = $state(false);
+  const effectiveDark = $derived(snapshot?.effectiveDark ?? true);
 
-  function closeCurrentOverlay(): void {
-    if (mode === 'device-picker' && pendingDevice) {
-      void window.aphrodite.resolveDevicePicker(pendingDevice.requestId, null);
-    } else if (mode === 'password-prompt') {
-      void window.aphrodite.resolvePasswordPrompt(false);
-    } else if (mode === 'autofill-picker') {
-      void window.aphrodite.selectAutofillCredential(null);
-    } else {
-      void window.aphrodite.closeOverlay();
+  const commandDropdownDirection = $derived(
+    snapshot?.settings.commandDropdownDirection ?? 'down'
+  );
+  const commandSuggestionOrder = $derived(
+    snapshot?.settings.commandSuggestionOrder ?? 'autocomplete-first'
+  );
+  const commandShowAutocomplete = $derived(
+    snapshot?.settings.commandShowAutocomplete ?? true
+  );
+  const commandShowSites = $derived(snapshot?.settings.commandShowSites ?? true);
+  const googleAiShortcut = $derived(
+    snapshot?.settings.shortcutBindings.googleAi ?? DEFAULT_SHORTCUT_BINDINGS.googleAi
+  );
+
+  const themeKey = $derived.by(() => {
+    const material = theme?.material ?? 'acrylic';
+    if (effectiveDark) {
+      return material === 'solid' ? 'dark-solid' : 'dark-vibrancy';
+    }
+    return material === 'solid' ? 'light-solid' : 'light-vibrancy';
+  });
+
+  const rootStyle = $derived.by(() => {
+    const accentCss = buildAccentCssVars(theme?.accentColor ?? '#0a84ff');
+    return [
+      accentCss,
+      `--glass-alpha: ${theme?.glassOpacity ?? 0.78}`,
+      `--ease-spring: ${motionPreset.easing}`
+    ].join('; ');
+  });
+
+  const activeDomainInfo = $derived(extractDisplayDomain(activeTab?.url ?? ''));
+  const activeDomainLabel = $derived(
+    activeDomainInfo.domain || activeTab?.title || '새 탭'
+  );
+  const isSiteAdblockActive = $derived(
+    Boolean(
+      snapshot?.settings.adblockEnabled && activeTab && !activeTab.isAdblockWhitelisted
+    )
+  );
+
+  interface AutocompleteSuggestion {
+    type: 'autocomplete';
+    key: string;
+    query: string;
+  }
+
+  interface SiteSuggestion {
+    type: 'site';
+    key: string;
+    kind: '탭' | '고정' | '북마크' | '기록';
+    title: string;
+    url: string;
+    favicon: string;
+    tabId?: string;
+    isActiveTab?: boolean;
+  }
+
+  type CommandSuggestionItem = AutocompleteSuggestion | SiteSuggestion;
+
+  interface SuggestionGroup {
+    id: 'autocomplete' | 'sites';
+    label: string;
+    items: CommandSuggestionItem[];
+  }
+
+  const suggestionGroups = $derived.by((): SuggestionGroup[] => {
+    const rawQuery = commandValue.trim();
+    if (!rawQuery || !snapshot) return [];
+    const q = rawQuery.toLowerCase();
+
+    const rawAuto: AutocompleteSuggestion[] = [];
+    if (commandShowAutocomplete) {
+      const seenQueries = new Set<string>();
+      for (const suggestion of remoteSuggestions) {
+        const cleaned = suggestion.trim();
+        if (!cleaned) continue;
+        const norm = cleaned.toLowerCase();
+        if (seenQueries.has(norm)) continue;
+        seenQueries.add(norm);
+        rawAuto.push({
+          type: 'autocomplete',
+          key: `auto-${norm}`,
+          query: cleaned
+        });
+        if (rawAuto.length >= 6) break;
+      }
+    }
+
+    const rawSites: SiteSuggestion[] = [];
+    if (commandShowSites) {
+      const seenUrls = new Set<string>();
+
+      for (const t of snapshot.tabs) {
+        if (!t.url) continue;
+        if (t.title.toLowerCase().includes(q) || t.url.toLowerCase().includes(q)) {
+          seenUrls.add(t.url);
+          rawSites.push({
+            type: 'site',
+            key: `tab-${t.id}`,
+            kind: '탭',
+            title: t.title || extractDisplayDomain(t.url).domain,
+            url: t.url,
+            favicon: t.favicon,
+            tabId: t.id,
+            isActiveTab: t.id === snapshot.activeTabId
+          });
+        }
+      }
+
+      if (snapshot.settings.essentialsEnabled) {
+        for (const ess of snapshot.essentials) {
+          if (seenUrls.has(ess.url)) continue;
+          if (ess.title.toLowerCase().includes(q) || ess.url.toLowerCase().includes(q)) {
+            seenUrls.add(ess.url);
+            rawSites.push({
+              type: 'site',
+              key: `ess-${ess.id}`,
+              kind: '고정',
+              title: ess.title,
+              url: ess.url,
+              favicon: ess.favicon
+            });
+          }
+        }
+      }
+
+      for (const b of snapshot.bookmarks) {
+        if (seenUrls.has(b.url)) continue;
+        if (b.title.toLowerCase().includes(q) || b.url.toLowerCase().includes(q)) {
+          seenUrls.add(b.url);
+          rawSites.push({
+            type: 'site',
+            key: `bm-${b.id}`,
+            kind: '북마크',
+            title: b.title || extractDisplayDomain(b.url).domain,
+            url: b.url,
+            favicon: b.favicon
+          });
+        }
+      }
+
+      for (const h of snapshot.history) {
+        if (seenUrls.has(h.url)) continue;
+        if (h.title.toLowerCase().includes(q) || h.url.toLowerCase().includes(q)) {
+          seenUrls.add(h.url);
+          rawSites.push({
+            type: 'site',
+            key: `hist-${h.id}`,
+            kind: '기록',
+            title: h.title || extractDisplayDomain(h.url).domain,
+            url: h.url,
+            favicon: h.favicon
+          });
+        }
+      }
+    }
+
+    const totalCap = 6;
+    let autoItems: AutocompleteSuggestion[] = [];
+    let siteItems: SiteSuggestion[] = [];
+
+    if (rawAuto.length > 0 && rawSites.length > 0) {
+      const targetAuto = Math.min(rawAuto.length, Math.max(3, totalCap - Math.min(3, rawSites.length)));
+      autoItems = rawAuto.slice(0, targetAuto);
+      siteItems = rawSites.slice(0, Math.max(0, totalCap - autoItems.length));
+    } else if (rawAuto.length > 0) {
+      autoItems = rawAuto.slice(0, totalCap);
+    } else if (rawSites.length > 0) {
+      siteItems = rawSites.slice(0, totalCap);
+    }
+
+    const autoGroup: SuggestionGroup | null =
+      autoItems.length > 0
+        ? { id: 'autocomplete', label: '검색어 자동완성', items: autoItems }
+        : null;
+    const sitesGroup: SuggestionGroup | null =
+      siteItems.length > 0
+        ? { id: 'sites', label: '연동 사이트', items: siteItems }
+        : null;
+
+    const ordered =
+      commandSuggestionOrder === 'sites-first'
+        ? [sitesGroup, autoGroup]
+        : [autoGroup, sitesGroup];
+
+    return ordered.filter((g): g is SuggestionGroup => g !== null);
+  });
+
+  const flatSuggestions = $derived(suggestionGroups.flatMap((g) => g.items));
+
+  const groupIndexOffsets = $derived.by(() => {
+    const offsets: number[] = [];
+    let acc = 0;
+    for (const g of suggestionGroups) {
+      offsets.push(acc);
+      acc += g.items.length;
+    }
+    return offsets;
+  });
+
+  function clearSuggestTimer(): void {
+    if (suggestTimer) {
+      clearTimeout(suggestTimer);
+      suggestTimer = null;
     }
   }
 
-  function handleDialogKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape') return;
-    // Handle Escape locally without suppressing the other browser shortcuts.
-    event.preventDefault();
-    event.stopPropagation();
-    closeCurrentOverlay();
+  function clearNotchLeaveTimer(): void {
+    if (notchLeaveTimer) {
+      clearTimeout(notchLeaveTimer);
+      notchLeaveTimer = null;
+    }
   }
+
+  function setDockHover(open: boolean): void {
+    const api = window.aphrodite as unknown as {
+      setDockHover?: (open: boolean) => Promise<void>;
+    };
+    void api.setDockHover?.(open);
+  }
+
+  function hoverDockSlot(
+    kind: 'essential' | 'tab',
+    id: string,
+    index: number,
+    el: HTMLElement
+  ): void {
+    const rect = el.getBoundingClientRect();
+    const rawY = rect.top + rect.height / 2;
+    const margin = 100;
+    const maxY = Math.max(margin, viewportHeight - margin);
+    const clampedY = Math.max(margin, Math.min(maxY, rawY));
+    const wasNull = hoveredDockItem === null;
+    hoveredDockItem = { kind, id, index, centerY: clampedY };
+    setDockHover(true);
+    if (wasNull || isMotionReduced(dockCapsuleEl ?? undefined)) {
+      void previewY.set(clampedY, { instant: true });
+    } else {
+      previewY.target = clampedY;
+    }
+  }
+
+  function clearDockSlotHover(): void {
+    if (!hoveredDockItem) return;
+    hoveredDockItem = null;
+    previewReqId += 1;
+    previewThumbSrc = null;
+    setDockHover(false);
+  }
+
+  const hoveredPreviewMeta = $derived.by(() => {
+    const current = hoveredDockItem;
+    if (!current) return null;
+    if (current.kind === 'tab') {
+      const tab = dockTabs.find((t) => t.id === current.id);
+      if (!tab) return null;
+      const domainInfo = extractDisplayDomain(tab.url);
+      const badge = tab.isSleeping
+        ? '절전'
+        : tab.isAudioPlaying
+          ? '오디오'
+          : tab.isEssential
+            ? '고정'
+            : null;
+      return {
+        targetTabId: tab.id,
+        title: tab.title || '새 탭',
+        domain: domainInfo.isEmpty ? '새 탭' : domainInfo.domain,
+        url: tab.url,
+        favicon: tab.favicon,
+        badge
+      };
+    }
+    const ess = dockEssentials.find((e) => e.id === current.id);
+    if (!ess) return null;
+    const essDomain = extractDisplayDomain(ess.url);
+    const matchedTab =
+      dockTabs.find((t) => t.url === ess.url) ??
+      dockTabs.find((t) => {
+        const d = extractDisplayDomain(t.url);
+        return (
+          !d.isEmpty &&
+          !essDomain.isEmpty &&
+          d.domain.toLowerCase() === essDomain.domain.toLowerCase()
+        );
+      }) ??
+      null;
+    return {
+      targetTabId: matchedTab?.id ?? null,
+      title: matchedTab?.title || ess.title || essDomain.domain || '고정 사이트',
+      domain: essDomain.isEmpty ? ess.title : essDomain.domain,
+      url: matchedTab?.url || ess.url,
+      favicon: matchedTab?.favicon || ess.favicon,
+      badge: matchedTab?.isSleeping ? '절전' : matchedTab?.isAudioPlaying ? '오디오' : '고정'
+    };
+  });
+
+  function isEssentialActive(itemUrl: string): boolean {
+    if (!activeTab || activeDomainInfo.isEmpty) return false;
+    const itemDomain = extractDisplayDomain(itemUrl);
+    if (itemDomain.isEmpty) return false;
+    return activeDomainInfo.domain.toLowerCase() === itemDomain.domain.toLowerCase();
+  }
+
+  $effect(() => {
+    const active = isCommandMode;
+    const q = commandValue.trim();
+    const enabled = commandShowAutocomplete;
+
+    clearSuggestTimer();
+    const reqId = ++suggestReqId;
+
+    if (!active || !q || !enabled) {
+      remoteSuggestions = [];
+      return;
+    }
+
+    suggestTimer = setTimeout(() => {
+      suggestTimer = null;
+      void window.aphrodite
+        .fetchSearchSuggestions(q)
+        .then((items) => {
+          if (reqId !== suggestReqId) return;
+          if (commandValue.trim() !== q) return;
+          remoteSuggestions = Array.isArray(items) ? items : [];
+        })
+        .catch(() => {
+          if (reqId !== suggestReqId) return;
+          remoteSuggestions = [];
+        });
+    }, 70);
+
+    return () => {
+      clearSuggestTimer();
+    };
+  });
+
+  $effect(() => {
+    if (selectedCmdIdx >= flatSuggestions.length) {
+      selectedCmdIdx = flatSuggestions.length > 0 ? flatSuggestions.length - 1 : -1;
+    }
+  });
+
+  $effect(() => {
+    if (!isDockSurface || activePillCenterY === null) {
+      if (!dockCapsuleEl) pillInitialized = false;
+      return;
+    }
+    const instant = !pillInitialized || isMotionReduced(dockCapsuleEl ?? undefined);
+    pillInitialized = true;
+    if (instant) {
+      void pillY.set(activePillCenterY, { instant: true });
+    } else {
+      pillY.target = activePillCenterY;
+    }
+  });
+
+  $effect(() => {
+    const current = hoveredDockItem;
+    if (!current) return;
+    if (current.kind === 'tab') {
+      const idx = dockTabs.findIndex((t) => t.id === current.id);
+      if (idx < 0) {
+        clearDockSlotHover();
+      } else if (idx !== current.index) {
+        hoveredDockItem = { ...current, index: idx };
+      }
+    } else {
+      const idx = dockEssentials.findIndex((e) => e.id === current.id);
+      if (idx < 0) {
+        clearDockSlotHover();
+      } else if (idx !== current.index) {
+        hoveredDockItem = { ...current, index: idx };
+      }
+    }
+  });
+
+  const hoveredPreviewTargetId = $derived(
+    isDockSurface ? (hoveredPreviewMeta?.targetTabId ?? null) : null
+  );
+
+  $effect(() => {
+    const openIds = new Set(dockTabs.map((t) => t.id));
+    for (const key of previewCache.keys()) {
+      if (!openIds.has(key)) previewCache.delete(key);
+    }
+  });
+
+  $effect(() => {
+    if (!dockTabsScrollable && dockTabScrollTop !== 0) {
+      dockTabScrollTop = 0;
+    }
+  });
+
+  $effect(() => {
+    if (!isDockSurface) return;
+    if (
+      (mode !== 'none' && mode !== 'floating-topbar') ||
+      snapshot?.isFullscreen ||
+      snapshot?.isWindowFocused === false
+    ) {
+      clearDockSlotHover();
+    }
+  });
+
+  $effect(() => {
+    const targetId = hoveredPreviewTargetId;
+    if (!targetId) {
+      previewReqId += 1;
+      previewThumbSrc = null;
+      return;
+    }
+    previewThumbSrc = previewCache.get(targetId) ?? null;
+    const reqId = ++previewReqId;
+    const api = window.aphrodite as unknown as {
+      getTabPreview?: (tabId: string) => Promise<string | null>;
+    };
+    void api
+      .getTabPreview?.(targetId)
+      .then((src) => {
+        if (reqId !== previewReqId) return;
+        if (src) {
+          if (previewCache.has(targetId)) previewCache.delete(targetId);
+          previewCache.set(targetId, src);
+          while (previewCache.size > PREVIEW_CACHE_CAP) {
+            const oldestKey = previewCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            previewCache.delete(oldestKey);
+          }
+          previewThumbSrc = src;
+        } else {
+          previewThumbSrc = previewCache.get(targetId) ?? null;
+        }
+      })
+      .catch(() => {
+        if (reqId !== previewReqId) return;
+      });
+  });
+
+  $effect(() => {
+    if (mode !== 'floating-topbar') {
+      clearNotchLeaveTimer();
+    }
+  });
 
   $effect(() => {
     const picker = pendingDevice;
@@ -121,229 +729,136 @@
     }
   });
 
-  const themeKey = $derived.by(() => {
-    if (!snapshot || !theme) return 'light-crystal';
-    if (snapshot.effectiveDark) return 'dark-stained';
-    return theme.lightVariant === 'frost' ? 'light-frost' : 'light-crystal';
-  });
-
-  const rootStyle = $derived.by(() => {
-    if (!theme) return '--glass-alpha: 0.44; --rim-intensity: 0.45;';
-    const tintRgb = theme.customTint
-      ? tintHexToShellRgb(theme.customTint, snapshot?.effectiveDark ?? false)
-      : null;
-    return [
-      `--glass-alpha: ${theme.glassOpacity}`,
-      `--ease-spring: ${motionPreset.easing}`,
-      `--rim-intensity: ${theme.specularRim}`,
-      tintRgb ? `--shell-rgb: ${tintRgb}` : ''
-    ]
-      .filter(Boolean)
-      .join('; ');
-  });
-
-  const isCommandMode = $derived(mode === 'command-new' || mode === 'command-edit');
-  const googleAiShortcut = $derived(
-    snapshot?.settings.shortcutBindings.googleAi ?? DEFAULT_SHORTCUT_BINDINGS.googleAi
-  );
-  const geminiShortcut = $derived(
-    snapshot?.settings.shortcutBindings.gemini ?? DEFAULT_SHORTCUT_BINDINGS.gemini
-  );
-  const commandPlaceholder = $derived(
-    commandSearchMode === 'google-ai'
-      ? 'Google AI 모드에 질문하기'
-      : commandSearchMode === 'gemini'
-        ? 'Gemini에 질문하기'
-        : '검색어 또는 주소 입력'
-  );
-
-  interface CommandSuggestion {
-    key: string;
-    kind: '탭' | '북마크' | '기록';
-    title: string;
-    url: string;
-    favicon: string;
-    tabId?: string;
-    isActiveTab?: boolean;
+  function closeCurrentOverlay(): void {
+    clearNotchLeaveTimer();
+    if (mode === 'device-picker' && pendingDevice) {
+      void window.aphrodite.resolveDevicePicker(pendingDevice.requestId, null);
+    } else if (mode === 'password-prompt') {
+      void window.aphrodite.resolvePasswordPrompt(false);
+    } else if (mode === 'autofill-picker') {
+      void window.aphrodite.selectAutofillCredential(null);
+    } else if (mode !== 'none') {
+      void window.aphrodite.closeOverlay();
+    }
   }
 
-  const commandSuggestions = $derived.by((): CommandSuggestion[] => {
-    const q = commandValue.trim().toLowerCase();
-    if (!q || !snapshot) return [];
-    const results: CommandSuggestion[] = [];
-    const seenUrls = new Set<string>();
+  function handleDialogKeydown(event: KeyboardEvent): void {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeCurrentOverlay();
+  }
 
-    for (const t of snapshot.tabs) {
-      if (t.title.toLowerCase().includes(q) || t.url.toLowerCase().includes(q)) {
-        seenUrls.add(t.url);
-        results.push({
-          key: `tab-${t.id}`,
-          kind: '탭',
-          title: t.title,
-          url: t.url,
-          favicon: t.favicon,
-          tabId: t.id,
-          isActiveTab: t.id === snapshot.activeTabId
-        });
+  function handleDockTabScroll(e: Event): void {
+    dockTabScrollTop = (e.currentTarget as HTMLDivElement).scrollTop;
+  }
+
+  function handleNotchPointerEnter(): void {
+    clearNotchLeaveTimer();
+  }
+
+  function handleNotchPointerLeave(): void {
+    clearNotchLeaveTimer();
+    notchLeaveTimer = setTimeout(() => {
+      notchLeaveTimer = null;
+      if (mode === 'floating-topbar') {
+        void window.aphrodite.closeOverlay();
       }
-    }
+    }, 180);
+  }
 
-    for (const b of snapshot.bookmarks) {
-      if (seenUrls.has(b.url)) continue;
-      if (b.title.toLowerCase().includes(q) || b.url.toLowerCase().includes(q)) {
-        seenUrls.add(b.url);
-        results.push({
-          key: `bm-${b.id}`,
-          kind: '북마크',
-          title: b.title,
-          url: b.url,
-          favicon: b.favicon
-        });
-      }
+  function handleStandbyInputTrigger(): void {
+    if (!isDockSurface && mode === 'none' && isZeroTabStandby && !instantCommandActive) {
+      instantCommandActive = true;
+      selectedCmdIdx = -1;
+      void window.aphrodite.openOverlay('command-new');
     }
+  }
 
-    for (const h of snapshot.history) {
-      if (seenUrls.has(h.url)) continue;
-      if (h.title.toLowerCase().includes(q) || h.url.toLowerCase().includes(q)) {
-        seenUrls.add(h.url);
-        results.push({
-          key: `hist-${h.id}`,
-          kind: '기록',
-          title: h.title,
-          url: h.url,
-          favicon: h.favicon
-        });
-      }
+  $effect(() => {
+    if ((mode !== 'none' && mode !== 'command-new') || (snapshot?.tabs.length ?? 0) > 0) {
+      instantCommandActive = false;
     }
-
-    return results.slice(0, 8);
   });
 
   $effect(() => {
-    if (selectedCmdIdx >= commandSuggestions.length) {
-      selectedCmdIdx = commandSuggestions.length > 0 ? commandSuggestions.length - 1 : -1;
+    if (!isDockSurface && isZeroTabStandby && !instantCommandActive) {
+      void tick().then(() => {
+        if (!isDockSurface && isZeroTabStandby && !instantCommandActive) {
+          commandInput?.focus();
+        }
+      });
     }
   });
 
-  onMount(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        closeCurrentOverlay();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-
-    void window.aphrodite.getSnapshot().then(async (initial) => {
-      snapshot = initial;
-      if (initial.overlayMode === 'command-new' || initial.overlayMode === 'command-edit') {
-        await syncCommandInput(initial.overlayMode);
-      }
-    });
-
-    const unlisten = window.aphrodite.onSnapshot(async (next) => {
-      const prevMode = snapshot?.overlayMode;
-      snapshot = next;
-      if (
-        (next.overlayMode === 'command-new' || next.overlayMode === 'command-edit') &&
-        prevMode !== next.overlayMode
-      ) {
-        await syncCommandInput(next.overlayMode);
-      }
-    });
-
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      unlisten();
-    };
-  });
-
-  let geminiRequestSeq = 0;
-
-  function clearGeminiAnswer(): void {
-    geminiRequestSeq += 1;
-    geminiBusy = false;
-    geminiAnswer = '';
-    geminiError = '';
-  }
-
-  async function askGeminiFromCommand(prompt: string): Promise<void> {
-    if (geminiBusy) return;
-    const reqId = ++geminiRequestSeq;
-    geminiBusy = true;
-    geminiAnswer = '';
-    geminiError = '';
-    try {
-      const answer = await window.aphrodite.askGemini(prompt);
-      if (reqId !== geminiRequestSeq) return;
-      geminiAnswer = answer;
-    } catch (error) {
-      if (reqId !== geminiRequestSeq) return;
-      geminiError = error instanceof Error ? error.message : 'Gemini 답변을 불러오지 못했습니다.';
-    } finally {
-      if (reqId === geminiRequestSeq) {
-        geminiBusy = false;
-      }
-    }
-  }
-
-  function executeCommand(searchMode: CommandSearchMode): void {
-    if (searchMode === 'search' && selectedCmdIdx >= 0 && commandSuggestions[selectedCmdIdx]) {
-      runSuggestion(commandSuggestions[selectedCmdIdx]);
+  async function syncCommandInput(
+    nextMode: 'command-new' | 'command-edit',
+    seed?: string | null
+  ): Promise<void> {
+    clearSuggestTimer();
+    suggestReqId += 1;
+    remoteSuggestions = [];
+    if (nextMode === 'command-new' && instantCommandActive) {
+      instantCommandActive = false;
       return;
     }
-    const val = commandValue.trim();
-    if (!val) return;
-    if (searchMode === 'gemini') {
-      void askGeminiFromCommand(val);
+    if (nextMode === 'command-new' && seed) {
+      commandValue = seed;
+      selectedCmdIdx = -1;
+      await tick();
+      commandInput?.focus();
+      commandInput?.setSelectionRange(seed.length, seed.length);
       return;
     }
-    clearGeminiAnswer();
-    const target = searchMode === 'google-ai' ? buildGoogleAiModeUrl(val) : val;
-    void window.aphrodite.navigate(target, searchMode === 'google-ai' || mode === 'command-new');
-  }
-
-  async function syncCommandInput(nextMode: 'command-new' | 'command-edit'): Promise<void> {
     commandValue = nextMode === 'command-edit' ? (activeTab?.url ?? '') : '';
-    commandSearchMode = snapshot?.settings.defaultSearchMode ?? 'search';
     selectedCmdIdx = -1;
-    clearGeminiAnswer();
     await tick();
     commandInput?.focus();
     commandInput?.select();
   }
 
-  function runSuggestion(item: CommandSuggestion): void {
-    if (item.tabId) {
+  function runSuggestion(item: CommandSuggestionItem): void {
+    if (item.type === 'autocomplete') {
+      void window.aphrodite.navigate(item.query, mode === 'command-new');
+    } else if (item.tabId) {
       void window.aphrodite.switchTab(item.tabId);
     } else {
       void window.aphrodite.navigate(item.url, mode === 'command-new');
     }
   }
 
+  function executeCommand(useGoogleAi = false): void {
+    if (!useGoogleAi && selectedCmdIdx >= 0 && flatSuggestions[selectedCmdIdx]) {
+      runSuggestion(flatSuggestions[selectedCmdIdx]);
+      return;
+    }
+    const val = commandValue.trim();
+    if (!val) return;
+    const target = useGoogleAi ? buildGoogleAiModeUrl(val) : val;
+    void window.aphrodite.navigate(target, useGoogleAi || mode === 'command-new');
+  }
+
   function handleCommandKeydown(e: KeyboardEvent): void {
+    if (e.isComposing || e.keyCode === 229) return;
     if (matchesShortcut(e, googleAiShortcut)) {
       e.preventDefault();
-      executeCommand('google-ai');
+      executeCommand(true);
       return;
     }
-    if (matchesShortcut(e, geminiShortcut)) {
+    if (e.key === 'ArrowDown' && flatSuggestions.length > 0) {
       e.preventDefault();
-      executeCommand('gemini');
-      return;
-    }
-    if (e.key === 'ArrowDown' && commandSuggestions.length > 0) {
-      e.preventDefault();
-      selectedCmdIdx = (selectedCmdIdx + 1) % commandSuggestions.length;
-    } else if (e.key === 'ArrowUp' && commandSuggestions.length > 0) {
+      selectedCmdIdx = (selectedCmdIdx + 1) % flatSuggestions.length;
+    } else if (e.key === 'ArrowUp' && flatSuggestions.length > 0) {
       e.preventDefault();
       selectedCmdIdx =
-        selectedCmdIdx <= 0 ? commandSuggestions.length - 1 : selectedCmdIdx - 1;
+        selectedCmdIdx <= 0 ? flatSuggestions.length - 1 : selectedCmdIdx - 1;
     }
   }
 
   function submitCommand(e: Event): void {
     e.preventDefault();
-    executeCommand(commandSearchMode);
+    executeCommand(false);
   }
 
   function formatBytes(bytes: number): string {
@@ -352,307 +867,701 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
-  const STUDIO_TABS: { id: 'surface' | 'background' | 'layout'; label: string }[] = [
-    { id: 'surface', label: '재질 · 색상' },
-    { id: 'background', label: '배경' },
-    { id: 'layout', label: '레이아웃' }
-  ];
+  onMount(() => {
+    let destroyed = false;
+    let receivedSnapshot = false;
 
-  const patchBackground = (partial: Record<string, unknown>) =>
-    patchThemeBackground(theme, partial);
-  const patchMesh = (partial: Parameters<typeof patchThemeMesh>[1]) =>
-    patchThemeMesh(theme, partial);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) {
+        if (
+          isDockSurface &&
+          (snapshot?.tabs.length ?? 0) === 0 &&
+          mode === 'none' &&
+          e.key === 'Process'
+        ) {
+          e.preventDefault();
+          void window.aphrodite.openOverlay('command-new');
+        }
+        return;
+      }
+      if (e.key === 'Escape' && !e.defaultPrevented && mode !== 'none') {
+        closeCurrentOverlay();
+        return;
+      }
+      if (
+        isDockSurface &&
+        (snapshot?.tabs.length ?? 0) === 0 &&
+        mode === 'none' &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !e.metaKey &&
+        e.key.length === 1 &&
+        !(e.key === ' ' && (e.target as HTMLElement)?.closest('button'))
+      ) {
+        e.preventDefault();
+        void window.aphrodite.openOverlay('command-new', e.key);
+      }
+    };
+    const onWindowFocus = () => {
+      if (!isDockSurface && isZeroTabStandby && !instantCommandActive) {
+        commandInput?.focus();
+      }
+    };
+    const onWindowBlur = () => {
+      if (isDockSurface) {
+        clearDockSlotHover();
+      } else if (mode === 'floating-topbar') {
+        clearNotchLeaveTimer();
+        void window.aphrodite.closeOverlay();
+      }
+    };
+    const onDocMouseLeave = () => {
+      if (!isDockSurface && mode === 'floating-topbar') {
+        clearNotchLeaveTimer();
+        void window.aphrodite.closeOverlay();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('focus', onWindowFocus);
+    window.addEventListener('blur', onWindowBlur);
+    document.documentElement.addEventListener('mouseleave', onDocMouseLeave);
+
+    const unlisten = window.aphrodite.onSnapshot(async (next) => {
+      if (destroyed) return;
+      receivedSnapshot = true;
+      const prevMode = snapshot?.overlayMode;
+      snapshot = next;
+      if (next.overlayMode === 'command-new' || next.overlayMode === 'command-edit') {
+        if (prevMode !== next.overlayMode || next.commandSeed) {
+          await syncCommandInput(next.overlayMode, next.commandSeed);
+        }
+      } else if (next.overlayMode === 'none' && prevMode !== 'none') {
+        instantCommandActive = false;
+        clearSuggestTimer();
+        suggestReqId += 1;
+        remoteSuggestions = [];
+        commandValue = '';
+        selectedCmdIdx = -1;
+        if (!isDockSurface && (next.tabs.length ?? 0) === 0 && !next.isFullscreen) {
+          await tick();
+          if (!destroyed) commandInput?.focus();
+        }
+      }
+    });
+
+    void window.aphrodite.getSnapshot().then(async (initial) => {
+      if (destroyed || receivedSnapshot) return;
+      snapshot = initial;
+      if (initial.overlayMode === 'command-new' || initial.overlayMode === 'command-edit') {
+        await syncCommandInput(initial.overlayMode, initial.commandSeed);
+      }
+    });
+
+    return () => {
+      destroyed = true;
+      clearSuggestTimer();
+      clearNotchLeaveTimer();
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('blur', onWindowBlur);
+      document.documentElement.removeEventListener('mouseleave', onDocMouseLeave);
+      unlisten();
+    };
+  });
 </script>
+
+<svelte:window bind:innerHeight={viewportHeight} />
 
 <div
   class="overlay-theme-root"
+  data-portal-root
   data-theme={themeKey}
+  data-window-focused={snapshot?.isWindowFocused !== false ? 'true' : 'false'}
+  data-density={uiDensity}
   data-solid={theme?.material === 'solid' ? 'true' : 'false'}
-  data-pure={theme?.material === 'pure' ? 'true' : 'false'}
   data-animations={snapshot?.settings.interfaceAnimationsEnabled === false ? 'off' : 'on'}
   style={rootStyle}
 >
-  {#if mode !== 'none'}
+  {#if isDockSurface}
+    <!-- Dedicated Dock Surface (dockView) -->
+    {#snippet dockPlusSlot()}
+      <button
+        type="button"
+        class="dock-slot dock-plus-slot"
+        data-dock-plus
+        aria-label="새 탭"
+        title="새 탭"
+        onpointerenter={clearDockSlotHover}
+        onclick={() => void window.aphrodite.openOverlay('command-new')}
+      >
+        <Plus size={17} strokeWidth={1.9} />
+      </button>
+    {/snippet}
+
+    <div
+      class="dock-stage"
+      class:side-right={sidebarPosition === 'right'}
+      class:light={!effectiveDark}
+    >
+      <div
+        class="dock-cluster"
+        role="region"
+        aria-label="플로팅 독"
+      >
+        <div
+          bind:this={dockCapsuleEl}
+          class="dock-capsule"
+          role="presentation"
+          onpointerleave={clearDockSlotHover}
+        >
+          {#if dockNewTabPosition === 'top'}
+            {@render dockPlusSlot()}
+          {/if}
+
+          {#if activePillCenterY !== null}
+            <div
+              class="dock-sliding-pill"
+              data-dock-pill
+              aria-hidden="true"
+              style={`transform: translate3d(0, ${pillY.current - DOCK_PILL_HALF}px, 0) scale(${pillScaleX}, ${pillScaleY});`}
+            ></div>
+          {/if}
+
+          {#if dockEssentials.length > 0}
+            <div class="dock-essentials" role="group" aria-label="고정 사이트">
+              {#each dockEssentials as item, i (item.id)}
+                <button
+                  type="button"
+                  class="dock-slot"
+                  class:active={isEssentialActive(item.url)}
+                  data-dock-item
+                  title={item.title}
+                  aria-label={item.title}
+                  onpointerenter={(e) =>
+                    hoverDockSlot('essential', item.id, i, e.currentTarget)}
+                  onclick={() => void window.aphrodite.openEssential(item)}
+                  oncontextmenu={(e) => {
+                    e.preventDefault();
+                    void window.aphrodite.showEssentialContextMenu(item.id);
+                  }}
+                >
+                  <span class="dock-icon-wrap">
+                    <FaviconBadge
+                      src={item.favicon}
+                      url={item.url}
+                      title={item.title}
+                      size={26}
+                      plain
+                    />
+                  </span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+
+          {#if dockTabs.length > 0}
+            <div
+              class="dock-tab-scroll"
+              class:scrollable={dockTabsScrollable}
+              style={dockTabsScrollable ? `max-height: ${dockTabScrollMaxH}px;` : undefined}
+              onscroll={handleDockTabScroll}
+            >
+              <div class="dock-tab-list" role="presentation">
+                {#each dockTabs as tab, i (tab.id)}
+                  {@const isActive = tab.id === snapshot?.activeTabId}
+                  <div
+                    class="dock-slot-wrap"
+                    role="presentation"
+                    class:show-close={
+                      (hoveredDockItem?.kind === 'tab' && hoveredDockItem.id === tab.id) ||
+                      Boolean(snapshot?.settings.alwaysShowTabCloseButtons)
+                    }
+                    onpointerenter={(e) =>
+                      hoverDockSlot('tab', tab.id, i, e.currentTarget)}
+                  >
+                    <button
+                      type="button"
+                      class="dock-slot"
+                      class:active={isActive}
+                      class:sleeping={tab.isSleeping}
+                      data-dock-item
+                      title={tab.title || '새 탭'}
+                      aria-label={tab.title || '새 탭'}
+                      onclick={() => void window.aphrodite.switchTab(tab.id)}
+                      onauxclick={(e) => {
+                        if (e.button === 1) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          void window.aphrodite.closeTab(tab.id);
+                        }
+                      }}
+                      oncontextmenu={(e) => {
+                        e.preventDefault();
+                        void window.aphrodite.showTabContextMenu(tab.id);
+                      }}
+                    >
+                      <span class="dock-icon-wrap">
+                        <FaviconBadge
+                          src={tab.favicon}
+                          url={tab.url}
+                          title={tab.title}
+                          size={26}
+                          plain
+                        />
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      class="dock-slot-close"
+                      title="닫기"
+                      aria-label={`${tab.title || '탭'} 닫기`}
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        void window.aphrodite.closeTab(tab.id);
+                      }}
+                    >
+                      <X size={9.5} strokeWidth={2.2} />
+                    </button>
+                  </div>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          {#if dockNewTabPosition === 'bottom'}
+            {@render dockPlusSlot()}
+          {/if}
+        </div>
+      </div>
+
+      {#if hoveredPreviewMeta}
+        <div
+          class="dock-preview-card"
+          data-dock-preview
+          style={`top: ${previewY.current}px;`}
+          in:previewCardIn={{ fromX: sidebarPosition === 'right' ? 20 : -20 }}
+          out:previewCardOut={{ fromX: sidebarPosition === 'right' ? 20 : -20 }}
+          aria-hidden="true"
+        >
+          <div class="dock-preview-thumb">
+            {#if previewThumbSrc}
+              <img class="dock-preview-img" src={previewThumbSrc} alt="" />
+            {:else}
+              <div class="dock-preview-fallback">
+                <FaviconBadge
+                  src={hoveredPreviewMeta.favicon}
+                  url={hoveredPreviewMeta.url}
+                  title={hoveredPreviewMeta.title}
+                  size={32}
+                  plain
+                />
+              </div>
+            {/if}
+          </div>
+          <div class="dock-preview-footer">
+            <div class="dock-preview-title">{hoveredPreviewMeta.title}</div>
+            <div class="dock-preview-meta">
+              <span class="dock-preview-domain">{hoveredPreviewMeta.domain}</span>
+              {#if hoveredPreviewMeta.badge}
+                <span class="dock-preview-badge">{hoveredPreviewMeta.badge}</span>
+              {/if}
+            </div>
+          </div>
+        </div>
+      {/if}
+    </div>
+  {:else}
+  <!-- Generous Top Hover Trigger for Caelestia Concave-Fillet Top Notch -->
+  {#if mode === 'none' && scrollPhase !== 'expanded'}
+    <div
+      class="top-notch-trigger"
+      data-top-notch-trigger
+      role="presentation"
+      onpointerenter={() => void window.aphrodite.openOverlay('floating-topbar')}
+    ></div>
+  {/if}
+
+  <!-- Caelestia-Style Concave-Fillet Top Notch -->
+  {#if mode === 'floating-topbar'}
+    <div class="caelestia-notch-wrap" role="presentation">
+      <div
+        class="caelestia-notch"
+        class:light={!effectiveDark}
+        in:notchIn
+        out:notchOut
+        role="toolbar"
+        tabindex="-1"
+        aria-label="플로팅 주소 막대"
+        onkeydown={handleDialogKeydown}
+        onpointerenter={handleNotchPointerEnter}
+        onpointerleave={handleNotchPointerLeave}
+      >
+        <svg class="notch-fillet left" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M 0 0 L 16 0 L 16 16 A 16 16 0 0 0 0 0 Z" />
+        </svg>
+
+        <div class="notch-nav-group">
+          <button
+            type="button"
+            class="notch-icon-btn"
+            disabled={!activeTab?.canGoBack}
+            aria-label="뒤로"
+            title="뒤로"
+            onclick={() => void window.aphrodite.goBack()}
+          >
+            <ChevronLeft size={15} strokeWidth={1.85} />
+          </button>
+          <button
+            type="button"
+            class="notch-icon-btn"
+            disabled={!activeTab?.canGoForward}
+            aria-label="앞으로"
+            title="앞으로"
+            onclick={() => void window.aphrodite.goForward()}
+          >
+            <ChevronRight size={15} strokeWidth={1.85} />
+          </button>
+          <button
+            type="button"
+            class="notch-icon-btn"
+            class:shield-off={isWebTab && !isSiteAdblockActive}
+            disabled={!isWebTab}
+            aria-label={isSiteAdblockActive ? '광고 차단 켜짐' : '광고 차단 꺼짐'}
+            title={!isWebTab
+              ? '내부 페이지'
+              : isSiteAdblockActive
+                ? '이 사이트 광고 차단 켜짐'
+                : '이 사이트 광고 차단 꺼짐'}
+            onclick={() => void window.aphrodite.toggleSiteAdblock()}
+          >
+            <ShieldCheck size={13.5} strokeWidth={1.8} />
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="notch-url-pill"
+          onclick={() => void window.aphrodite.openOverlay('command-edit')}
+          title={activeTab?.url || ''}
+        >
+          {#if activeDomainInfo.isSecure}
+            <Lock size={11.5} strokeWidth={2} class="island-icon secure" />
+          {:else}
+            <Globe size={11.5} strokeWidth={1.9} class="island-icon" />
+          {/if}
+          <span class="notch-url-domain">{activeDomainLabel}</span>
+        </button>
+
+        <div class="notch-actions-group">
+          {#if isWebTab && activeTab && !snapshot?.isIncognito}
+            <button
+              type="button"
+              class="notch-icon-btn"
+              class:bookmarked={activeTab.isBookmarked}
+              aria-label={activeTab.isBookmarked ? '북마크 해제' : '북마크 추가'}
+              title={activeTab.isBookmarked ? '북마크 해제' : '북마크 추가'}
+              onclick={() => void window.aphrodite.toggleActiveBookmark()}
+            >
+              <Star
+                size={13}
+                strokeWidth={1.85}
+                fill={activeTab.isBookmarked ? 'currentColor' : 'none'}
+              />
+            </button>
+          {/if}
+
+          <button
+            type="button"
+            class="notch-icon-btn"
+            aria-label="새로고침"
+            title="새로고침"
+            onclick={() => void window.aphrodite.reload()}
+          >
+            <RotateCw size={13} strokeWidth={1.85} />
+          </button>
+
+          <button
+            type="button"
+            class="notch-icon-btn"
+            aria-label="설정"
+            title="설정"
+            onclick={() => void window.aphrodite.openOverlay('settings-modal')}
+          >
+            <Settings size={13} strokeWidth={1.85} />
+          </button>
+        </div>
+
+        <svg class="notch-fillet right" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M 0 0 L 16 0 A 16 16 0 0 0 0 16 Z" />
+        </svg>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Backdrop for full-window overlays -->
+  {#if mode !== 'none' && mode !== 'floating-topbar'}
     <div
       class="overlay-backdrop"
+      class:dim-command={isCommandMode}
+      class:dim-modal={mode === 'settings-modal' || mode === 'device-picker'}
+      class:light={!effectiveDark}
       transition:backdropFade
       role="presentation"
       onclick={closeCurrentOverlay}
     ></div>
   {/if}
 
-  {#if isCommandMode}
+  <!-- Zen Browser Floating Command Bar -->
+  {#if isCommandMode || isZeroTabStandby}
     <div
-      class="command-card"
+      class="command-shell"
+      class:direction-up={commandDropdownDirection === 'up'}
+      class:standby-catcher={isZeroTabStandby && !instantCommandActive && !isCommandMode}
+      data-command-container={isCommandMode || instantCommandActive ? '' : undefined}
+      data-command-direction={commandDropdownDirection}
+      data-command-order={commandSuggestionOrder}
       in:commandIn
       out:commandOut
       role="dialog"
       tabindex="-1"
       aria-label="검색 및 주소 이동"
+      aria-hidden={isZeroTabStandby && !instantCommandActive && !isCommandMode ? 'true' : undefined}
       onclick={(e) => e.stopPropagation()}
       onkeydown={handleDialogKeydown}
     >
       <form
-        class="command-form"
+        class="command-capsule"
         onsubmit={submitCommand}
         title={snapshot?.settings.searchTooltipsEnabled
-          ? `Enter 선택 모드 · ${googleAiShortcut} Google AI · ${geminiShortcut} Gemini`
+          ? `Enter 이동/검색 · ${googleAiShortcut} Google AI 모드`
           : undefined}
       >
-        {#if commandSearchMode === 'search'}
-          <Search size={16} strokeWidth={1.6} class="command-search-icon" />
-        {:else}
-          <Sparkles size={16} strokeWidth={1.6} class="command-search-icon" />
-        {/if}
+        <Search size={17} strokeWidth={1.8} class="command-search-icon" />
         <input
           bind:this={commandInput}
           bind:value={commandValue}
           type="text"
           class="command-input"
-          placeholder={commandPlaceholder}
-          aria-label={commandPlaceholder}
+          placeholder="검색어 또는 주소 입력"
+          aria-label="검색어 또는 주소 입력"
           spellcheck="false"
-          oninput={() => (selectedCmdIdx = -1)}
+          autocomplete="off"
+          oncompositionstart={handleStandbyInputTrigger}
+          onpaste={handleStandbyInputTrigger}
+          oninput={() => {
+            selectedCmdIdx = -1;
+            handleStandbyInputTrigger();
+          }}
           onkeydown={handleCommandKeydown}
         />
-      </form>
-
-      <div class="command-mode-row">
-        <SegmentedControl
-          options={COMMAND_SEARCH_MODES}
-          value={commandSearchMode}
-          onchange={(id) => {
-            commandSearchMode = id;
-            selectedCmdIdx = -1;
-            commandInput?.focus();
-          }}
-        />
-      </div>
-      {#if snapshot?.settings.searchTooltipsEnabled}
-        <div class="command-shortcuts" aria-label="검색 단축키">
-          <span><kbd>Enter</kbd> 선택 모드</span>
-          <span><kbd>{googleAiShortcut}</kbd> Google AI</span>
-          <span><kbd>{geminiShortcut}</kbd> Gemini</span>
-        </div>
-      {/if}
-
-      <div class="command-gemini-answer">
-        <GeminiAnswer
-          busy={geminiBusy}
-          answer={geminiAnswer}
-          error={geminiError}
-          onclose={clearGeminiAnswer}
-        />
-      </div>
-
-      {#if commandSearchMode === 'search' && commandSuggestions.length > 0}
-        <div class="command-list thin-scroll">
-          {#each commandSuggestions as item, idx (item.key)}
-            <button
-              class="command-item"
-              class:active={idx === selectedCmdIdx}
-              onclick={() => runSuggestion(item)}
-            >
-              <FaviconBadge src={item.favicon} url={item.url} title={item.title} size={15} />
-              <span class="item-title">{item.title}</span>
-              <span class="item-kind">{item.kind}</span>
-              <span class="item-domain">{extractDisplayDomain(item.url).domain}</span>
-            </button>
-          {/each}
-        </div>
-      {/if}
-    </div>
-  {/if}
-
-  {#if mode === 'hover-sidebar'}
-    <div
-      class="hover-drawer"
-      in:drawerIn
-      out:drawerOut
-      role="dialog"
-      tabindex="-1"
-      aria-label="세로탭 사이드바"
-      style={`width: ${theme?.sidebarWidth ?? 232}px; top: ${40 + (theme?.padding ?? 8)}px; bottom: ${theme?.padding ?? 8}px; left: ${theme?.padding ?? 8}px; border-radius: ${theme?.borderRadius ?? 14}px;`}
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={handleDialogKeydown}
-      onmouseleave={() => window.aphrodite.closeOverlay()}
-    >
-      {#if snapshot?.settings.essentialsEnabled && (snapshot?.essentials.length ?? 0) > 0}
-        <div class="drawer-essentials">
-          {#each snapshot?.essentials ?? [] as item (item.id)}
-            <button
-              class="drawer-ess-btn"
-              title={item.title}
-              onclick={() => window.aphrodite.openEssential(item)}
-              oncontextmenu={(e) => {
-                e.preventDefault();
-                void window.aphrodite.showEssentialContextMenu(item.id);
-              }}
-            >
-              <FaviconBadge src={item.favicon} url={item.url} title={item.title} size={17} />
-            </button>
-          {/each}
-        </div>
-      {/if}
-
-      <button
-        class="drawer-newtab"
-        onclick={() => window.aphrodite.openOverlay('command-new')}
-      >
-        <Plus size={15} strokeWidth={1.5} />
-        <span>새 탭</span>
-      </button>
-
-      <div class="drawer-tabs thin-scroll">
-        {#each snapshot?.tabs ?? [] as tab (tab.id)}
-          <div
-            class="drawer-tab"
-            class:active={tab.id === snapshot?.activeTabId}
-            in:tabRowTransition
-            role="button"
-            tabindex="0"
-            onclick={() => window.aphrodite.switchTab(tab.id)}
-            onkeydown={(e) => {
-              if (e.target !== e.currentTarget) return;
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                void window.aphrodite.switchTab(tab.id);
+        {#if snapshot?.settings.searchTooltipsEnabled}
+          <button
+            type="button"
+            class="command-ai-hint"
+            tabindex="-1"
+            title={`Google AI 모드로 검색 (${googleAiShortcut})`}
+            onclick={() => {
+              if (commandValue.trim()) {
+                executeCommand(true);
+              } else {
+                commandInput?.focus();
               }
-            }}
-            onauxclick={(e) => {
-              if (e.button === 1) {
-                e.preventDefault();
-                e.stopPropagation();
-                void window.aphrodite.closeTab(tab.id);
-              }
-            }}
-            oncontextmenu={(e) => {
-              e.preventDefault();
-              void window.aphrodite.showTabContextMenu(tab.id);
             }}
           >
-            <FaviconBadge src={tab.favicon} url={tab.url} title={tab.title} size={15} />
-            <span class="item-title">{tab.title}</span>
-            <button
-              class="drawer-close"
-              aria-label={`${tab.title} 닫기`}
-              onclick={(e) => {
-                e.stopPropagation();
-                void window.aphrodite.closeTab(tab.id);
-              }}
-            >
-              <X size={12} strokeWidth={1.6} />
-            </button>
-          </div>
-        {/each}
+            <Sparkles size={11} strokeWidth={1.9} />
+            <span>AI</span>
+            <kbd>{googleAiShortcut}</kbd>
+          </button>
+        {/if}
+      </form>
+
+      {#if commandValue.trim() !== '' && suggestionGroups.length > 0}
+        <div class="command-suggestions thin-scroll">
+          {#each suggestionGroups as group, groupIdx (group.id)}
+            {#if groupIdx > 0}
+              <div class="suggestion-divider"></div>
+            {/if}
+            <div class="suggestion-group" data-suggestion-group={group.id}>
+              <div class="suggestion-group-label">{group.label}</div>
+              {#each group.items as item, localIdx (item.key)}
+                {@const flatIdx = (groupIndexOffsets[groupIdx] ?? 0) + localIdx}
+                <button
+                  type="button"
+                  class="suggestion-row"
+                  class:active={flatIdx === selectedCmdIdx}
+                  data-suggestion-item
+                  onmouseenter={() => (selectedCmdIdx = flatIdx)}
+                  onclick={() => runSuggestion(item)}
+                >
+                  {#if item.type === 'autocomplete'}
+                    <span class="suggestion-icon-wrap">
+                      <Search size={13.5} strokeWidth={1.75} />
+                    </span>
+                    <span class="suggestion-title">{item.query}</span>
+                    <span class="suggestion-meta">검색</span>
+                  {:else}
+                    <FaviconBadge
+                      src={item.favicon}
+                      url={item.url}
+                      title={item.title}
+                      size={16}
+                    />
+                    <span class="suggestion-title">{item.title}</span>
+                    <span class="suggestion-kind">{item.isActiveTab ? '현재 탭' : item.kind}</span>
+                    <span class="suggestion-domain">{extractDisplayDomain(item.url).domain}</span>
+                  {/if}
+                </button>
+              {/each}
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {/if}
+
+  <!-- macOS System Settings Floating Modal -->
+  {#if mode === 'settings-modal' && snapshot}
+    <div class="settings-modal-layer">
+      <div
+        class="settings-modal-frame"
+        role="presentation"
+        onclick={(e) => e.stopPropagation()}
+        onkeydown={handleDialogKeydown}
+      >
+        <SettingsModal {snapshot} onClose={closeCurrentOverlay} />
       </div>
     </div>
   {/if}
 
+  <!-- Quick Settings Menu Popover -->
   {#if mode === 'quick-settings' && snapshot && theme}
     <div
-      class="menu-popover"
-      in:popoverIn
-      out:popoverOut
+      class="sheet-popover menu-popover"
+      style={`top: ${topBarHeight + 8}px;`}
+      in:popoverIn={{ origin: 'top right' }}
+      out:popoverOut={{ origin: 'top right' }}
       role="dialog"
       tabindex="-1"
       aria-label="브라우저 메뉴"
       onclick={(e) => e.stopPropagation()}
       onkeydown={handleDialogKeydown}
     >
-      <button class="menu-item" onclick={() => window.aphrodite.openOverlay('command-new')}>
-        <Plus size={14} strokeWidth={1.6} />
+      <button
+        type="button"
+        class="menu-item"
+        onclick={() => void window.aphrodite.openOverlay('command-new')}
+      >
+        <Plus size={14} strokeWidth={1.75} />
         <span class="menu-label">새 탭</span>
         <span class="menu-shortcut">{snapshot.settings.shortcutBindings.newTab}</span>
       </button>
 
-      <button class="menu-item" onclick={() => window.aphrodite.openNewWindow()}>
-        <Plus size={14} strokeWidth={1.6} />
+      <button
+        type="button"
+        class="menu-item"
+        onclick={() => void window.aphrodite.openNewWindow()}
+      >
+        <Plus size={14} strokeWidth={1.75} />
         <span class="menu-label">새 창</span>
         <span class="menu-shortcut">Ctrl+N</span>
       </button>
 
-      <button class="menu-item" onclick={() => window.aphrodite.openIncognitoWindow()}>
-        <EyeOff size={14} strokeWidth={1.6} />
+      <button
+        type="button"
+        class="menu-item"
+        onclick={() => void window.aphrodite.openIncognitoWindow()}
+      >
+        <EyeOff size={14} strokeWidth={1.75} />
         <span class="menu-label">새 시크릿 창</span>
         <span class="menu-shortcut">Ctrl+Shift+N</span>
       </button>
 
-      <div class="menu-sep"></div>
+      <div class="sheet-sep"></div>
 
       <div class="menu-zoom-row">
         <span class="menu-zoom-title">확대/축소</span>
         <div class="zoom-controls">
           <button
-            class="zoom-btn"
+            type="button"
+            class="icon-pill-btn"
             disabled={!isWebTab}
             title="축소"
-            onclick={() => window.aphrodite.setZoom('out')}
+            aria-label="축소"
+            onclick={() => void window.aphrodite.setZoom('out')}
           >
-            <Minus size={12} strokeWidth={1.7} />
+            <Minus size={12} strokeWidth={1.85} />
           </button>
           <button
-            class="zoom-value"
+            type="button"
+            class="zoom-value tabular-nums"
             disabled={!isWebTab}
-            title="100%로 복원"
-            onclick={() => window.aphrodite.setZoom('reset')}
+            title={`${Math.round(defaultZoomFactor * 100)}%로 복원`}
+            onclick={() => void window.aphrodite.setZoom('reset')}
           >
-            {Math.round((activeTab?.zoomFactor ?? 1) * 100)}%
+            {Math.round((activeTab?.zoomFactor ?? defaultZoomFactor) * 100)}%
           </button>
           <button
-            class="zoom-btn"
+            type="button"
+            class="icon-pill-btn"
             disabled={!isWebTab}
             title="확대"
-            onclick={() => window.aphrodite.setZoom('in')}
+            aria-label="확대"
+            onclick={() => void window.aphrodite.setZoom('in')}
           >
-            <Plus size={12} strokeWidth={1.7} />
+            <Plus size={12} strokeWidth={1.85} />
           </button>
           <button
-            class="zoom-btn"
+            type="button"
+            class="icon-pill-btn"
             title={snapshot.isFullscreen ? '전체화면 종료 (F11)' : '전체화면 (F11)'}
-            onclick={() => window.aphrodite.toggleFullscreenWindow()}
+            aria-label={snapshot.isFullscreen ? '전체화면 종료' : '전체화면'}
+            onclick={() => void window.aphrodite.toggleFullscreenWindow()}
           >
             {#if snapshot.isFullscreen}
-              <Minimize2 size={11.5} strokeWidth={1.6} />
+              <Minimize2 size={11.5} strokeWidth={1.75} />
             {:else}
-              <Maximize2 size={11.5} strokeWidth={1.6} />
+              <Maximize2 size={11.5} strokeWidth={1.75} />
             {/if}
           </button>
         </div>
       </div>
 
-      <div class="menu-block">
-        <SegmentedControl
-          options={SIDEBAR_MODES}
-          value={snapshot.settings.sidebarMode}
-          onchange={(id) => window.aphrodite.setSidebarMode(id)}
-        />
-      </div>
-
-      <div class="menu-sep"></div>
-
       {#if isWebTab && activeTab}
-        <button class="menu-item" onclick={() => window.aphrodite.toggleSiteTransparency()}>
-          <Layers size={14} strokeWidth={1.6} />
+        <div class="sheet-sep"></div>
+
+        <button
+          type="button"
+          class="menu-item"
+          onclick={() => void window.aphrodite.toggleSiteTransparency()}
+        >
+          <Layers size={14} strokeWidth={1.75} />
           <span class="menu-label">이 사이트 배경 투과</span>
-          <span class="menu-pill" class:on={activeTab.isTransparentSite}>
+          <span class="status-pill" class:on={activeTab.isTransparentSite}>
             {activeTab.isTransparentSite ? 'ON' : 'OFF'}
           </span>
         </button>
 
-        <button class="menu-item" onclick={() => window.aphrodite.toggleSiteAdblock()}>
-          <ShieldCheck size={14} strokeWidth={1.6} />
+        <button
+          type="button"
+          class="menu-item"
+          onclick={() => void window.aphrodite.toggleSiteAdblock()}
+        >
+          <ShieldCheck size={14} strokeWidth={1.75} />
           <span class="menu-label">이 사이트 광고 차단</span>
-          <span class="menu-pill" class:on={snapshot.settings.adblockEnabled && !activeTab.isAdblockWhitelisted}>
-            {snapshot.settings.adblockEnabled && !activeTab.isAdblockWhitelisted ? 'ON' : 'OFF'}
+          <span class="status-pill" class:on={isSiteAdblockActive}>
+            {isSiteAdblockActive ? 'ON' : 'OFF'}
           </span>
         </button>
 
         {#if !snapshot.isIncognito}
-          <button class="menu-item" onclick={() => window.aphrodite.toggleActiveBookmark()}>
-            <Bookmark size={14} strokeWidth={1.6} />
+          <button
+            type="button"
+            class="menu-item"
+            onclick={() => void window.aphrodite.toggleActiveBookmark()}
+          >
+            <Bookmark size={14} strokeWidth={1.75} />
             <span class="menu-label">북마크 추가/해제</span>
-            <span class="menu-pill" class:on={activeTab.isBookmarked}>
+            <span class="status-pill" class:on={activeTab.isBookmarked}>
               {activeTab.isBookmarked ? '저장됨' : '저장'}
             </span>
           </button>
@@ -660,76 +1569,211 @@
       {/if}
 
       {#if snapshot.downloads.length > 0}
-        <button class="menu-item" onclick={() => window.aphrodite.openOverlay('downloads')}>
-          <Download size={14} strokeWidth={1.6} />
+        <div class="sheet-sep"></div>
+        <button
+          type="button"
+          class="menu-item"
+          onclick={() => void window.aphrodite.openOverlay('downloads')}
+        >
+          <Download size={14} strokeWidth={1.75} />
           <span class="menu-label">다운로드</span>
-          <span class="menu-shortcut">{snapshot.downloads.length}</span>
+          <span class="menu-shortcut tabular-nums">{snapshot.downloads.length}</span>
         </button>
       {/if}
 
+      <div class="sheet-sep"></div>
+
       <button
+        type="button"
         class="menu-item"
-        onclick={() =>
-          window.aphrodite.updateSettings({
-            showNewTabShortcuts: !snapshot?.settings.showNewTabShortcuts
-          })}
+        onclick={() => void window.aphrodite.openOverlay('theme-studio')}
       >
-        <span class="menu-dot" class:on={snapshot.settings.showNewTabShortcuts}></span>
-        <span class="menu-label">새 탭 바로가기</span>
-        <span class="menu-pill" class:on={snapshot.settings.showNewTabShortcuts}>
-          {snapshot.settings.showNewTabShortcuts ? 'ON' : 'OFF'}
-        </span>
-      </button>
-
-      <div class="menu-sep"></div>
-
-      <button class="menu-item" onclick={() => window.aphrodite.openOverlay('theme-studio')}>
-        <Palette size={14} strokeWidth={1.6} />
-        <span class="menu-label">테마 · 배경 스튜디오</span>
+        <Palette size={14} strokeWidth={1.75} />
+        <span class="menu-label">빠른 외관 설정</span>
         <span class="menu-shortcut">›</span>
       </button>
 
-      <button class="menu-item" onclick={() => window.aphrodite.openSettingsTab()}>
-        <Settings size={14} strokeWidth={1.6} />
+      <button
+        type="button"
+        class="menu-item"
+        onclick={() => void window.aphrodite.openSettingsTab()}
+      >
+        <Settings size={14} strokeWidth={1.75} />
         <span class="menu-label">설정</span>
         <span class="menu-shortcut">Ctrl+,</span>
       </button>
 
-      <div class="menu-sep"></div>
+      <div class="sheet-sep"></div>
 
-      <button class="menu-item danger" onclick={() => window.aphrodite.quitApp()}>
-        <Power size={14} strokeWidth={1.6} />
+      <button
+        type="button"
+        class="menu-item danger"
+        onclick={() => void window.aphrodite.quitApp()}
+      >
+        <Power size={14} strokeWidth={1.75} />
         <span class="menu-label">종료</span>
       </button>
     </div>
   {/if}
 
+  <!-- Streamlined Quick Appearance Popover (Control Center style) -->
+  {#if mode === 'theme-studio' && snapshot && theme}
+    <div
+      class="sheet-popover appearance-popover thin-scroll"
+      style={`top: ${topBarHeight + 8}px;`}
+      in:popoverIn={{ origin: 'top right' }}
+      out:popoverOut={{ origin: 'top right' }}
+      role="dialog"
+      tabindex="-1"
+      aria-label="빠른 외관 설정"
+      onclick={(e) => e.stopPropagation()}
+      onkeydown={handleDialogKeydown}
+    >
+      <div class="popover-head">
+        <span class="popover-title">빠른 외관</span>
+        <button
+          type="button"
+          class="text-action-btn"
+          onclick={() => void window.aphrodite.openSettingsTab()}
+        >
+          모든 설정
+        </button>
+      </div>
+
+      <div class="cc-block">
+        <div class="cc-label">테마 모드</div>
+        <SegmentedControl
+          compact
+          options={COLOR_SCHEMES}
+          value={theme.colorScheme}
+          onchange={(id) => void window.aphrodite.updateTheme({ colorScheme: id })}
+        />
+      </div>
+
+      <div class="cc-block">
+        <div class="cc-label">포인트 컬러</div>
+        <div class="swatch-row">
+          {#each ACCENT_SWATCHES as swatch (swatch.hex)}
+            <button
+              type="button"
+              class="accent-swatch"
+              class:active={theme.accentColor.toLowerCase() === swatch.hex.toLowerCase()}
+              style={`background: ${swatch.hex};`}
+              title={swatch.label}
+              aria-label={`포인트 컬러 ${swatch.label}`}
+              onclick={() => void window.aphrodite.updateTheme({ accentColor: swatch.hex })}
+            ></button>
+          {/each}
+          <GlassColorPicker
+            compact
+            label="직접"
+            value={theme.accentColor}
+            active={!ACCENT_SWATCHES.some(
+              (s) => s.hex.toLowerCase() === theme.accentColor.toLowerCase()
+            )}
+            onchange={(hex) => void window.aphrodite.updateTheme({ accentColor: hex })}
+          />
+        </div>
+      </div>
+
+      <div class="cc-block">
+        <div class="cc-label">창 재질</div>
+        <div class="material-seg">
+          <SegmentedControl
+            compact
+            options={MATERIALS}
+            value={theme.material}
+            onchange={(id) => void window.aphrodite.updateTheme({ material: id })}
+          />
+        </div>
+      </div>
+
+      <label class="cc-slider" class:disabled={theme.material === 'solid'}>
+        <div class="cc-slider-head">
+          <span>유리 농도</span>
+          <span class="tabular-nums">{Math.round(theme.glassOpacity * 100)}%</span>
+        </div>
+        <input
+          type="range"
+          min="0.2"
+          max="0.95"
+          step="0.01"
+          disabled={theme.material === 'solid'}
+          value={theme.glassOpacity}
+          oninput={(e) =>
+            void window.aphrodite.updateTheme({
+              glassOpacity: Number((e.currentTarget as HTMLInputElement).value)
+            })}
+        />
+      </label>
+
+      <div class="sheet-sep"></div>
+
+      <div class="cc-block">
+        <div class="cc-label">스크롤 상단 바</div>
+        <SegmentedControl
+          compact
+          options={SCROLL_TOPBAR_MODES}
+          value={theme.scrollTopBarMode}
+          onchange={(id) => void window.aphrodite.updateTheme({ scrollTopBarMode: id })}
+        />
+      </div>
+
+      <div class="cc-block">
+        <div class="cc-label">새 탭 버튼 위치</div>
+        <SegmentedControl
+          compact
+          options={DOCK_NEWTAB_POSITIONS}
+          value={theme.dockNewTabPosition ?? 'top'}
+          onchange={(id) => void window.aphrodite.updateTheme({ dockNewTabPosition: id })}
+        />
+      </div>
+
+      <div class="cc-block">
+        <div class="cc-label">사이드바 위치</div>
+        <SegmentedControl
+          compact
+          options={SIDEBAR_POSITIONS}
+          value={theme.sidebarPosition}
+          onchange={(id) => void window.aphrodite.updateTheme({ sidebarPosition: id })}
+        />
+      </div>
+    </div>
+  {/if}
+
+  <!-- Downloads Popover -->
   {#if mode === 'downloads' && snapshot}
     <div
-      class="menu-popover downloads-popover"
-      in:popoverIn
-      out:popoverOut
+      class="sheet-popover downloads-popover"
+      style={`top: ${topBarHeight + 8}px;`}
+      in:popoverIn={{ origin: 'top right' }}
+      out:popoverOut={{ origin: 'top right' }}
       role="dialog"
       tabindex="-1"
       aria-label="다운로드"
       onclick={(e) => e.stopPropagation()}
       onkeydown={handleDialogKeydown}
     >
-      <div class="popover-header">
+      <div class="popover-head">
         <span class="popover-title">다운로드</span>
-        <button class="clear-btn" onclick={() => window.aphrodite.clearCompletedDownloads()}>
+        <button
+          type="button"
+          class="text-action-btn"
+          onclick={() => void window.aphrodite.clearCompletedDownloads()}
+        >
           완료 비우기
         </button>
       </div>
+
       {#if snapshot.downloads.length === 0}
-        <div class="device-empty">최근 다운로드가 없습니다.</div>
+        <div class="empty-state">최근 다운로드가 없습니다.</div>
       {:else}
         <div class="download-list thin-scroll">
           {#each snapshot.downloads as dl (dl.id)}
             <div class="download-row">
               <div class="download-meta">
                 <div class="download-name" title={dl.fileName}>{dl.fileName}</div>
-                <div class="download-sub">
+                <div class="download-sub tabular-nums">
                   {#if dl.state === 'progressing'}
                     {formatBytes(dl.receivedBytes)}
                     {dl.totalBytes > 0
@@ -755,17 +1799,21 @@
               <div class="download-actions">
                 {#if dl.state === 'progressing'}
                   <button
-                    class="zoom-btn"
+                    type="button"
+                    class="icon-pill-btn"
                     title="취소"
-                    onclick={() => window.aphrodite.cancelDownload(dl.id)}
+                    aria-label="다운로드 취소"
+                    onclick={() => void window.aphrodite.cancelDownload(dl.id)}
                   >
                     <X size={12} />
                   </button>
                 {:else if dl.state === 'completed'}
                   <button
-                    class="zoom-btn"
+                    type="button"
+                    class="icon-pill-btn"
                     title="폴더 열기"
-                    onclick={() => window.aphrodite.showDownloadInFolder(dl.id)}
+                    aria-label="폴더 열기"
+                    onclick={() => void window.aphrodite.showDownloadInFolder(dl.id)}
                   >
                     <FolderOpen size={12} />
                   </button>
@@ -778,11 +1826,13 @@
     </div>
   {/if}
 
+  <!-- Save Password Prompt -->
   {#if mode === 'password-prompt' && pendingPwPrompt}
     <div
-      class="menu-popover password-popover"
-      in:popoverIn
-      out:popoverOut
+      class="sheet-popover password-popover"
+      style={`top: ${topBarHeight + 8}px;`}
+      in:popoverIn={{ origin: 'top right' }}
+      out:popoverOut={{ origin: 'top right' }}
       role="dialog"
       tabindex="-1"
       aria-label="비밀번호 저장"
@@ -790,19 +1840,26 @@
       onkeydown={handleDialogKeydown}
     >
       <div class="pw-head">
-        <KeyRound size={15} strokeWidth={1.7} />
-        <div>
-          <div class="device-title">비밀번호를 저장할까요?</div>
-          <div class="device-origin">{pendingPwPrompt.origin} · {pendingPwPrompt.username}</div>
+        <span class="pw-icon-wrap">
+          <KeyRound size={15} strokeWidth={1.75} />
+        </span>
+        <div class="pw-copy">
+          <div class="dialog-title">비밀번호를 저장할까요?</div>
+          <div class="dialog-sub">{pendingPwPrompt.origin} · {pendingPwPrompt.username}</div>
         </div>
       </div>
-      <div class="device-actions">
-        <button class="action-pill" onclick={() => window.aphrodite.resolvePasswordPrompt(false)}>
+      <div class="dialog-actions">
+        <button
+          type="button"
+          class="action-pill"
+          onclick={() => void window.aphrodite.resolvePasswordPrompt(false)}
+        >
           저장 안 함
         </button>
         <button
+          type="button"
           class="action-pill primary"
-          onclick={() => window.aphrodite.resolvePasswordPrompt(true)}
+          onclick={() => void window.aphrodite.resolvePasswordPrompt(true)}
         >
           저장
         </button>
@@ -810,12 +1867,13 @@
     </div>
   {/if}
 
+  <!-- Autofill Credential Picker -->
   {#if mode === 'autofill-picker' && pendingAutofill}
     <div
-      class="autofill-popover"
-      style={`left: ${pendingAutofill.anchorRect.x}px; top: ${pendingAutofill.anchorRect.y}px; width: ${pendingAutofill.anchorRect.width}px;`}
-      in:popoverIn
-      out:popoverOut
+      class="sheet-popover autofill-popover"
+      style={`left: ${pendingAutofill.anchorRect.x}px; top: ${pendingAutofill.anchorRect.y}px; width: ${Math.max(200, pendingAutofill.anchorRect.width)}px;`}
+      in:popoverIn={{ origin: 'top left' }}
+      out:popoverOut={{ origin: 'top left' }}
       role="listbox"
       tabindex="-1"
       aria-label="저장된 로그인 선택"
@@ -825,574 +1883,725 @@
       <div class="autofill-label">{extractDisplayDomain(pendingAutofill.origin).domain}</div>
       {#each pendingAutofill.candidates as cred (cred.id)}
         <button
+          type="button"
           class="menu-item"
-          onclick={() => window.aphrodite.selectAutofillCredential(cred.id)}
+          onclick={() => void window.aphrodite.selectAutofillCredential(cred.id)}
         >
-          <KeyRound size={13} strokeWidth={1.6} />
+          <KeyRound size={13} strokeWidth={1.7} />
           <span class="menu-label">{cred.username}</span>
         </button>
       {/each}
     </div>
   {/if}
 
+  <!-- Hardware Device Picker Modal -->
   {#if mode === 'device-picker' && pendingDevice}
-    <div
-      class="device-modal"
-      in:commandIn
-      out:commandOut
-      role="dialog"
-      tabindex="-1"
-      aria-label="하드웨어 장치 연결"
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={handleDialogKeydown}
-    >
-      <div class="device-head">
-        <div class="device-title">
-          {pendingDevice.deviceType.toUpperCase()} 장치 연결 요청
+    <div class="settings-modal-layer">
+      <div
+        class="device-modal"
+        in:modalIn
+        out:modalOut
+        role="dialog"
+        tabindex="-1"
+        aria-label="하드웨어 장치 연결"
+        onclick={(e) => e.stopPropagation()}
+        onkeydown={handleDialogKeydown}
+      >
+        <div class="device-head">
+          <div class="dialog-title">{pendingDevice.deviceType.toUpperCase()} 장치 연결 요청</div>
+          <div class="dialog-sub">{pendingDevice.origin}</div>
         </div>
-        <div class="device-origin">{pendingDevice.origin}</div>
-      </div>
 
-      <div class="device-list thin-scroll">
-        {#if pendingDevice.devices.length === 0}
-          <div class="device-empty">
-            연결 가능한 장치를 찾고 있습니다. 케이블 연결 상태를 확인해 주세요.
-          </div>
-        {:else}
-          {#each pendingDevice.devices as dev (dev.id)}
-            <button
-              class="device-item"
-              class:selected={selectedDeviceId === dev.id}
-              onclick={() => (selectedDeviceId = dev.id)}
-              ondblclick={() =>
-                window.aphrodite.resolveDevicePicker(pendingDevice.requestId, dev.id)}
-            >
-              <span class="device-name">{dev.name}</span>
-              {#if dev.vendorId !== undefined && dev.productId !== undefined}
-                <span class="device-ids">
-                  {dev.vendorId.toString(16).padStart(4, '0')}:{dev.productId
-                    .toString(16)
-                    .padStart(4, '0')}
-                </span>
-              {/if}
-            </button>
-          {/each}
-        {/if}
-      </div>
+        <div class="device-list thin-scroll">
+          {#if pendingDevice.devices.length === 0}
+            <div class="empty-state">
+              연결 가능한 장치를 찾고 있습니다. 케이블 연결 상태를 확인해 주세요.
+            </div>
+          {:else}
+            {#each pendingDevice.devices as dev (dev.id)}
+              <button
+                type="button"
+                class="device-item"
+                class:selected={selectedDeviceId === dev.id}
+                onclick={() => (selectedDeviceId = dev.id)}
+                ondblclick={() =>
+                  void window.aphrodite.resolveDevicePicker(pendingDevice.requestId, dev.id)}
+              >
+                <span class="device-name">{dev.name}</span>
+                {#if dev.vendorId !== undefined && dev.productId !== undefined}
+                  <span class="device-ids tabular-nums">
+                    {dev.vendorId.toString(16).padStart(4, '0')}:{dev.productId
+                      .toString(16)
+                      .padStart(4, '0')}
+                  </span>
+                {/if}
+              </button>
+            {/each}
+          {/if}
+        </div>
 
-      <div class="device-actions">
-        <button
-          class="action-pill"
-          onclick={() => window.aphrodite.resolveDevicePicker(pendingDevice.requestId, null)}
-        >
-          취소
-        </button>
-        <button
-          class="action-pill primary"
-          disabled={!selectedDeviceId}
-          onclick={() =>
-            selectedDeviceId &&
-            window.aphrodite.resolveDevicePicker(pendingDevice.requestId, selectedDeviceId)}
-        >
-          연결
-        </button>
+        <div class="dialog-actions">
+          <button
+            type="button"
+            class="action-pill"
+            onclick={() =>
+              void window.aphrodite.resolveDevicePicker(pendingDevice.requestId, null)}
+          >
+            취소
+          </button>
+          <button
+            type="button"
+            class="action-pill primary"
+            disabled={!selectedDeviceId}
+            onclick={() =>
+              selectedDeviceId &&
+              void window.aphrodite.resolveDevicePicker(
+                pendingDevice.requestId,
+                selectedDeviceId
+              )}
+          >
+            연결
+          </button>
+        </div>
       </div>
     </div>
   {/if}
-
-  {#if mode === 'theme-studio' && snapshot && theme}
-    <div
-      class="settings-popover thin-scroll"
-      in:popoverIn
-      out:popoverOut
-      role="dialog"
-      tabindex="-1"
-      aria-label="테마 스튜디오"
-      onclick={(e) => e.stopPropagation()}
-      onkeydown={handleDialogKeydown}
-    >
-      <SegmentedControl
-        options={STUDIO_TABS}
-        value={studioTab}
-        onchange={(id) => (studioTab = id)}
-      />
-
-      {#if studioTab === 'surface'}
-        <div class="setting-block">
-          <div class="block-label">테마</div>
-          <SegmentedControl
-            options={COLOR_SCHEMES}
-            value={theme.colorScheme}
-            onchange={(id) => window.aphrodite.updateTheme({ colorScheme: id })}
-          />
-        </div>
-
-        {#if !snapshot.effectiveDark}
-          <div class="setting-block">
-            <div class="block-label">밝은 톤</div>
-            <SegmentedControl
-              options={LIGHT_VARIANTS}
-              value={theme.lightVariant}
-              onchange={(id) => window.aphrodite.updateTheme({ lightVariant: id })}
-            />
-          </div>
-        {/if}
-
-        <div class="setting-block">
-          <div class="block-label">창 재질</div>
-          <div class="seg-group wrap">
-            {#each MATERIALS as mat}
-              <button
-                class="seg-btn"
-                class:active={theme.material === mat.id}
-                onclick={() => window.aphrodite.updateTheme({ material: mat.id })}
-              >
-                {mat.label}
-              </button>
-            {/each}
-          </div>
-        </div>
-
-        <label class="slider-row">
-          <div class="slider-head">
-            <span>유리 농도</span>
-            <span>{Math.round(theme.glassOpacity * 100)}%</span>
-          </div>
-          <input
-            type="range"
-            min="0"
-            max="0.95"
-            step="0.01"
-            value={theme.glassOpacity}
-            oninput={(e) =>
-              window.aphrodite.updateTheme({
-                glassOpacity: Number((e.currentTarget as HTMLInputElement).value)
-              })}
-          />
-        </label>
-
-        <label class="slider-row">
-          <div class="slider-head">
-            <span>광택 테두리</span>
-            <span>{Math.round(theme.specularRim * 100)}%</span>
-          </div>
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.05"
-            value={theme.specularRim}
-            oninput={(e) =>
-              window.aphrodite.updateTheme({
-                specularRim: Number((e.currentTarget as HTMLInputElement).value)
-              })}
-          />
-        </label>
-
-        <div class="setting-block">
-          <div class="block-label">프레임 틴트</div>
-          <div class="tint-row">
-            <button
-              class="tint-reset"
-              class:active={!theme.customTint}
-              onclick={() => window.aphrodite.updateTheme({ customTint: null })}
-            >
-              중립
-            </button>
-            {#each TINT_SWATCHES as swatch}
-              <button
-                class="tint-swatch"
-                class:active={theme.customTint === swatch}
-                style={`background: ${swatch};`}
-                aria-label={`틴트 ${swatch}`}
-                onclick={() => window.aphrodite.updateTheme({ customTint: swatch })}
-              ></button>
-            {/each}
-            <GlassColorPicker
-              compact
-              label="직접"
-              value={theme.customTint ?? '#3b82f6'}
-              active={Boolean(theme.customTint && !TINT_SWATCHES.includes(theme.customTint))}
-              onchange={(hex) => window.aphrodite.updateTheme({ customTint: hex })}
-            />
-          </div>
-        </div>
-
-        <div class="setting-row toggle">
-          <span>카멜레온 라이팅</span>
-          <button
-            class="switch"
-            class:on={theme.chameleonEnabled}
-            role="switch"
-            aria-checked={theme.chameleonEnabled}
-            aria-label="카멜레온 라이팅 전환"
-            onclick={() =>
-              window.aphrodite.updateTheme({
-                chameleonEnabled: !theme.chameleonEnabled
-              })}
-          >
-            <span class="thumb"></span>
-          </button>
-        </div>
-
-        {#if isWebTab && activeTab}
-          <div class="setting-row toggle">
-            <span>현재 사이트 배경 투과</span>
-            <button
-              class="switch"
-              class:on={activeTab.isTransparentSite}
-              role="switch"
-              aria-checked={activeTab.isTransparentSite}
-              aria-label="현재 사이트 배경 투과 전환"
-              onclick={() => window.aphrodite.toggleSiteTransparency()}
-            >
-              <span class="thumb"></span>
-            </button>
-          </div>
-        {/if}
-      {:else if studioTab === 'background'}
-        <div class="setting-block">
-          <div class="block-label">배경 레이어</div>
-          <div class="seg-group wrap">
-            {#each BACKGROUND_TYPES as bgType}
-              <button
-                class="seg-btn"
-                class:active={theme.background.type === bgType.id}
-                onclick={() => patchBackground({ type: bgType.id })}
-              >
-                {bgType.label}
-              </button>
-            {/each}
-          </div>
-        </div>
-
-        {#if theme.background.type !== 'none'}
-          <label class="slider-row">
-            <div class="slider-head">
-              <span>배경 불투명도</span>
-              <span>{Math.round(theme.background.opacity * 100)}%</span>
-            </div>
-            <input
-              type="range"
-              min="0.05"
-              max="1"
-              step="0.05"
-              value={theme.background.opacity}
-              oninput={(e) =>
-                patchBackground({
-                  opacity: Number((e.currentTarget as HTMLInputElement).value)
-                })}
-            />
-          </label>
-        {/if}
-
-        {#if theme.background.type === 'mesh'}
-          <div class="setting-block">
-            <div class="block-label">메시 프리셋</div>
-            <div class="seg-group">
-              {#each MESH_PRESETS as preset}
-                <button
-                  class="seg-btn"
-                  onclick={() => patchBackground({ mesh: preset.mesh })}
-                >
-                  {preset.label}
-                </button>
-              {/each}
-            </div>
-          </div>
-
-          <div class="mesh-colors">
-            <GlassColorPicker
-              compact
-              label="색 1"
-              value={theme.background.mesh.color1}
-              onchange={(hex) => patchMesh({ color1: hex })}
-            />
-            <GlassColorPicker
-              compact
-              label="색 2"
-              value={theme.background.mesh.color2}
-              onchange={(hex) => patchMesh({ color2: hex })}
-            />
-            <GlassColorPicker
-              compact
-              label="색 3"
-              value={theme.background.mesh.color3}
-              onchange={(hex) => patchMesh({ color3: hex })}
-            />
-          </div>
-
-          <label class="slider-row">
-            <div class="slider-head">
-              <span>각도</span>
-              <span>{theme.background.mesh.angle}°</span>
-            </div>
-            <input
-              type="range"
-              min="0"
-              max="360"
-              step="5"
-              value={theme.background.mesh.angle}
-              oninput={(e) =>
-                patchMesh({ angle: Number((e.currentTarget as HTMLInputElement).value) })}
-            />
-          </label>
-        {:else if theme.background.type === 'image' || theme.background.type === 'video'}
-          <div class="media-actions">
-            <button
-              class="action-pill primary"
-              onclick={() =>
-                window.aphrodite.pickBackgroundMedia(
-                  theme.background.type === 'video' ? 'video' : 'image'
-                )}
-            >
-              {theme.background.type === 'video' ? '비디오 파일 선택' : '이미지 파일 선택'}
-            </button>
-            {#if theme.background.mediaFileName}
-              <button
-                class="action-pill"
-                onclick={() => window.aphrodite.clearBackgroundMedia()}
-              >
-                비우기
-              </button>
-            {/if}
-          </div>
-
-          {#if theme.background.mediaFileName}
-            <div class="media-filename" title={theme.background.mediaFileName}>
-              {theme.background.mediaFileName}
-            </div>
-          {/if}
-
-          <label class="slider-row">
-            <div class="slider-head">
-              <span>배경 흐림</span>
-              <span>{theme.background.blurPx}px</span>
-            </div>
-            <input
-              type="range"
-              min="0"
-              max="40"
-              step="1"
-              value={theme.background.blurPx}
-              oninput={(e) =>
-                patchBackground({
-                  blurPx: Number((e.currentTarget as HTMLInputElement).value)
-                })}
-            />
-          </label>
-        {:else if theme.background.type === 'aurora'}
-          <label class="slider-row">
-            <div class="slider-head">
-              <span>오로라 속도</span>
-              <span>{theme.background.auroraSpeed.toFixed(1)}x</span>
-            </div>
-            <input
-              type="range"
-              min="0.2"
-              max="2"
-              step="0.1"
-              value={theme.background.auroraSpeed}
-              oninput={(e) =>
-                patchBackground({
-                  auroraSpeed: Number((e.currentTarget as HTMLInputElement).value)
-                })}
-            />
-          </label>
-        {/if}
-      {:else}
-        <div class="setting-block">
-          <div class="block-label">사이드바</div>
-          <SegmentedControl
-            options={SIDEBAR_MODES}
-            value={snapshot.settings.sidebarMode}
-            onchange={(id) => window.aphrodite.setSidebarMode(id)}
-          />
-        </div>
-
-        <label class="slider-row">
-          <div class="slider-head">
-            <span>사이드바 폭</span>
-            <span>{theme.sidebarWidth}px</span>
-          </div>
-          <input
-            type="range"
-            min="188"
-            max="340"
-            step="2"
-            value={theme.sidebarWidth}
-            oninput={(e) =>
-              window.aphrodite.updateTheme({
-                sidebarWidth: Number((e.currentTarget as HTMLInputElement).value)
-              })}
-          />
-        </label>
-
-        <label class="slider-row">
-          <div class="slider-head">
-            <span>액자 여백</span>
-            <span>{theme.padding}px</span>
-          </div>
-          <input
-            type="range"
-            min="0"
-            max="20"
-            step="1"
-            value={theme.padding}
-            oninput={(e) =>
-              window.aphrodite.updateTheme({
-                padding: Number((e.currentTarget as HTMLInputElement).value)
-              })}
-          />
-        </label>
-
-        <label class="slider-row">
-          <div class="slider-head">
-            <span>모서리 곡률</span>
-            <span>{theme.borderRadius}px</span>
-          </div>
-          <input
-            type="range"
-            min="0"
-            max="24"
-            step="1"
-            value={theme.borderRadius}
-            oninput={(e) =>
-              window.aphrodite.updateTheme({
-                borderRadius: Number((e.currentTarget as HTMLInputElement).value)
-              })}
-          />
-        </label>
-
-        <div class="setting-row toggle">
-          <span>상단 고정 탭</span>
-          <button
-            class="switch"
-            class:on={snapshot.settings.essentialsEnabled}
-            role="switch"
-            aria-checked={snapshot.settings.essentialsEnabled}
-            aria-label="상단 고정 탭 전환"
-            onclick={() =>
-              window.aphrodite.updateSettings({
-                essentialsEnabled: !snapshot?.settings.essentialsEnabled
-              })}
-          >
-            <span class="thumb"></span>
-          </button>
-        </div>
-
-        <div class="setting-row toggle">
-          <span>새 탭 시계</span>
-          <button
-            class="switch"
-            class:on={snapshot.settings.showEmptyClock}
-            role="switch"
-            aria-checked={snapshot.settings.showEmptyClock}
-            aria-label="새 탭 시계 전환"
-            onclick={() =>
-              window.aphrodite.updateSettings({
-                showEmptyClock: !snapshot?.settings.showEmptyClock
-              })}
-          >
-            <span class="thumb"></span>
-          </button>
-        </div>
-
-        <div class="setting-row toggle">
-          <span>새 탭 검색창</span>
-          <button
-            class="switch"
-            class:on={snapshot.settings.showNewTabSearch}
-            role="switch"
-            aria-checked={snapshot.settings.showNewTabSearch}
-            aria-label="새 탭 검색창 전환"
-            onclick={() =>
-              window.aphrodite.updateSettings({
-                showNewTabSearch: !snapshot?.settings.showNewTabSearch
-              })}
-          >
-            <span class="thumb"></span>
-          </button>
-        </div>
-
-        <div class="setting-row toggle">
-          <span>새 탭 바로가기</span>
-          <button
-            class="switch"
-            class:on={snapshot.settings.showNewTabShortcuts}
-            role="switch"
-            aria-checked={snapshot.settings.showNewTabShortcuts}
-            aria-label="새 탭 바로가기 전환"
-            onclick={() =>
-              window.aphrodite.updateSettings({
-                showNewTabShortcuts: !snapshot?.settings.showNewTabShortcuts
-              })}
-          >
-            <span class="thumb"></span>
-          </button>
-        </div>
-
-        <div class="setting-block">
-          <div class="block-label">검색</div>
-          <SegmentedControl
-            options={SEARCH_ENGINES}
-            value={snapshot.settings.searchEngine}
-            onchange={(id) => window.aphrodite.updateSettings({ searchEngine: id })}
-          />
-        </div>
-      {/if}
-    </div>
   {/if}
 </div>
 
 <style>
-  .overlay-theme-root[data-animations='off'] *,
-  .overlay-theme-root[data-animations='off'] *::before,
-  .overlay-theme-root[data-animations='off'] *::after {
-    animation-duration: 0.01ms !important;
-    transition-duration: 0.01ms !important;
-  }
-
   .overlay-theme-root {
     position: fixed;
     inset: 0;
     pointer-events: none;
+    color: var(--ink-1);
+    font-family: var(--font-sans);
   }
 
   .overlay-backdrop {
     position: fixed;
     inset: 0;
-    background: var(--backdrop-dim);
+    background: transparent;
     pointer-events: auto;
   }
 
-  .command-card {
-    position: absolute;
-    top: 22vh;
-    left: 50%;
-    transform: translateX(-50%);
-    width: min(580px, calc(100vw - 48px));
-    border-radius: 16px;
-    background: var(--modal-bg);
-    backdrop-filter: blur(28px) saturate(135%);
-    border: 1px solid var(--modal-border);
-    box-shadow: var(--modal-shadow);
-    overflow: hidden;
+  .overlay-backdrop.dim-command {
+    background: rgba(0, 0, 0, 0.36);
+  }
+
+  .overlay-backdrop.dim-command.light {
+    background: rgba(0, 0, 0, 0.16);
+  }
+
+  .overlay-backdrop.dim-modal {
+    background: rgba(0, 0, 0, 0.44);
+  }
+
+  .overlay-backdrop.dim-modal.light {
+    background: rgba(0, 0, 0, 0.20);
+  }
+
+  /* ========================================================================
+     Dedicated Floating Dock Surface (Option 3 Capsule + 3rd-Video Sliding Pill)
+     ======================================================================== */
+  .dock-stage {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    padding-left: 10px;
+    pointer-events: none;
+  }
+
+  .dock-stage.side-right {
+    justify-content: flex-end;
+    padding-left: 0;
+    padding-right: 10px;
+  }
+
+  .dock-cluster {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
     pointer-events: auto;
     will-change: transform, opacity;
   }
 
-  .command-form {
-    height: 46px;
-    margin: 10px 10px 8px;
-    padding: 0 14px;
-    border: 1px solid var(--stage-border);
+  .dock-capsule {
+    position: relative;
+    width: 56px;
+    padding: 4px;
+    overflow: hidden;
+    border-radius: 28px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    background: rgba(42, 42, 46, 0.90);
+    backdrop-filter: blur(28px) saturate(160%);
+    -webkit-backdrop-filter: blur(28px) saturate(160%);
+    border: none;
+    box-shadow:
+      0 10px 30px rgba(0, 0, 0, 0.42),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  }
+
+  .dock-stage.light .dock-capsule {
+    background: rgba(246, 246, 250, 0.90);
+    box-shadow:
+      0 16px 36px rgba(0, 0, 0, 0.14),
+      inset 0 0 0 1px rgba(0, 0, 0, 0.09),
+      inset 0 1px 0 rgba(255, 255, 255, 0.84);
+  }
+
+  .dock-sliding-pill {
+    position: absolute;
+    left: 4px;
+    top: 0;
+    width: 48px;
+    height: 48px;
+    border-radius: 24px;
+    background: rgba(126, 126, 134, 0.48);
+    border: none;
+    pointer-events: none;
+    z-index: 1;
+    will-change: transform;
+    transform-origin: center center;
+  }
+
+  .dock-stage.light .dock-sliding-pill {
+    background: rgba(0, 0, 0, 0.08);
+    border: none;
+  }
+
+  .dock-essentials {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+    flex-shrink: 0;
+  }
+
+  .dock-tab-scroll {
+    width: 100%;
+    overflow: visible;
+    scrollbar-width: none;
+  }
+
+  .dock-tab-scroll.scrollable {
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: none;
+  }
+
+  .dock-tab-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .dock-tab-list {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 100%;
+  }
+
+  .dock-slot-wrap {
+    position: relative;
+    z-index: 2;
+    width: 48px;
+    height: 48px;
+    flex-shrink: 0;
+  }
+
+  .dock-slot-wrap .dock-slot-close {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .dock-slot-wrap:hover .dock-slot-close,
+  .dock-slot-wrap:focus-within .dock-slot-close,
+  .dock-slot-wrap.show-close .dock-slot-close {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .dock-slot {
+    position: relative;
+    z-index: 2;
+    width: 48px;
+    height: 48px;
+    padding: 0;
+    border: none;
+    border-radius: 24px;
+    background: transparent;
+    color: var(--ink-1);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    cursor: pointer;
+    user-select: none;
+    outline: none;
+    transition: opacity 130ms var(--ease-apple);
+  }
+
+  .dock-slot.sleeping {
+    opacity: 0.52;
+  }
+
+  .dock-slot:focus-visible {
+    outline: 1.5px solid var(--accent-ring);
+    outline-offset: 2px;
+  }
+
+  .dock-icon-wrap {
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .dock-slot:hover .dock-icon-wrap,
+  .dock-slot.active .dock-icon-wrap {
+    transform: scale(1.06);
+  }
+
+  .dock-slot-close {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+    z-index: 4;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 1px solid rgba(255, 255, 255, 0.20);
+    border-radius: 999px;
+    background: rgba(22, 22, 26, 0.94);
+    color: rgba(245, 245, 247, 0.90);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    outline: none;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.36);
+    transition:
+      background 110ms var(--ease-apple),
+      border-color 110ms var(--ease-apple),
+      color 110ms var(--ease-apple),
+      transform 110ms var(--ease-press);
+  }
+
+  .dock-slot-close:hover {
+    background: var(--danger, #ff453a);
+    border-color: rgba(255, 255, 255, 0.28);
+    color: #ffffff;
+    transform: scale(1.08);
+  }
+
+  .dock-stage.light .dock-slot-close {
+    background: rgba(255, 255, 255, 0.95);
+    border-color: rgba(0, 0, 0, 0.14);
+    color: rgba(29, 29, 31, 0.85);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+  }
+
+  .dock-stage.light .dock-slot-close:hover {
+    background: var(--danger, #ff3b30);
+    border-color: transparent;
+    color: #ffffff;
+  }
+
+  .dock-plus-slot {
+    color: rgba(245, 245, 247, 0.88);
+    transition:
+      background 130ms var(--ease-apple),
+      color 130ms var(--ease-apple),
+      transform 120ms var(--ease-press);
+  }
+
+  .dock-plus-slot:hover {
+    background: rgba(255, 255, 255, 0.10);
+    color: #ffffff;
+  }
+
+  .dock-plus-slot:active {
+    transform: scale(0.94);
+  }
+
+  .dock-stage.light .dock-plus-slot {
+    color: rgba(29, 29, 31, 0.86);
+  }
+
+  .dock-stage.light .dock-plus-slot:hover {
+    background: rgba(0, 0, 0, 0.06);
+    color: #1d1d1f;
+  }
+
+  .dock-preview-card {
+    position: fixed;
+    left: 68px;
+    width: 232px;
+    padding: 8px;
+    border-radius: 18px;
+    background: rgba(36, 36, 40, 0.95);
+    backdrop-filter: blur(28px) saturate(165%);
+    -webkit-backdrop-filter: blur(28px) saturate(165%);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.48);
+    transform: translate3d(0, -50%, 0);
+    transform-origin: left center;
+    pointer-events: none;
+    z-index: 20;
+    will-change: transform, opacity;
+  }
+
+  .dock-stage.side-right .dock-preview-card {
+    left: auto;
+    right: 68px;
+    transform-origin: right center;
+  }
+
+  .dock-stage.light .dock-preview-card {
+    background: rgba(248, 248, 252, 0.95);
+    border-color: rgba(0, 0, 0, 0.09);
+    box-shadow:
+      0 18px 40px rgba(0, 0, 0, 0.16),
+      inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  }
+
+  .dock-preview-thumb {
+    width: 216px;
+    height: 126px;
     border-radius: 12px;
-    background: var(--chip-bg);
+    overflow: hidden;
+    background: #141417;
     display: flex;
     align-items: center;
-    gap: 10px;
-    transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+    justify-content: center;
+  }
+
+  .dock-stage.light .dock-preview-thumb {
+    background: rgba(0, 0, 0, 0.05);
+  }
+
+  .dock-preview-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .dock-preview-fallback {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.05), rgba(14, 14, 17, 0.96));
+  }
+
+  .dock-stage.light .dock-preview-fallback {
+    background: radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.9), rgba(232, 232, 238, 0.95));
+  }
+
+  .dock-preview-footer {
+    padding: 7px 4px 2px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .dock-preview-title {
+    font-size: 12.5px;
+    font-weight: 580;
+    line-height: 1.3;
+    color: #f5f5f7;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .dock-stage.light .dock-preview-title {
+    color: #1d1d1f;
+  }
+
+  .dock-preview-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .dock-preview-domain {
+    font-size: 11px;
+    line-height: 1.3;
+    color: var(--ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .dock-preview-badge {
+    flex-shrink: 0;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 560;
+    line-height: 1.4;
+    color: rgba(245, 245, 247, 0.78);
+    background: rgba(255, 255, 255, 0.09);
+  }
+
+  .dock-stage.light .dock-preview-badge {
+    color: rgba(29, 29, 31, 0.74);
+    background: rgba(0, 0, 0, 0.07);
+  }
+
+  /* ========================================================================
+     Caelestia-Style Concave-Fillet Top Notch
+     ======================================================================== */
+  .top-notch-trigger {
+    position: fixed;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(480px, 100vw);
+    height: 24px;
+    pointer-events: auto;
+  }
+
+  :global(.island-icon) {
+    flex-shrink: 0;
+    color: var(--ink-2);
+  }
+
+  :global(.island-icon.secure) {
+    color: var(--ink-2);
+  }
+
+  .caelestia-notch-wrap {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    pointer-events: none;
+  }
+
+  .caelestia-notch {
+    position: relative;
+    width: min(calc(100vw - 40px), 520px);
+    height: 46px;
+    padding: 0 10px;
+    display: grid;
+    grid-template-columns: 88px minmax(0, 1fr) 88px;
+    align-items: center;
+    gap: 8px;
+    border-radius: 0 0 20px 20px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    background: rgba(16, 16, 20, 0.94);
+    backdrop-filter: var(--sheet-blur);
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.48);
+    pointer-events: auto;
+    will-change: transform, opacity;
+  }
+
+  .caelestia-notch.light {
+    background: rgba(248, 248, 252, 0.95);
+    border-bottom-color: rgba(0, 0, 0, 0.09);
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.14);
+  }
+
+  .notch-fillet {
+    position: absolute;
+    top: 0;
+    width: 16px;
+    height: 16px;
+    fill: rgba(16, 16, 20, 0.94);
+    pointer-events: none;
+  }
+
+  .caelestia-notch.light .notch-fillet {
+    fill: rgba(248, 248, 252, 0.95);
+  }
+
+  .notch-fillet.left {
+    left: -16px;
+  }
+
+  .notch-fillet.right {
+    right: -16px;
+  }
+
+  .notch-nav-group,
+  .notch-actions-group {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 88px;
+  }
+
+  .notch-nav-group {
+    justify-content: flex-start;
+  }
+
+  .notch-actions-group {
+    justify-content: flex-end;
+  }
+
+  .notch-icon-btn {
+    width: 26px;
+    height: 26px;
+    display: grid;
+    place-items: center;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink-3);
+    opacity: 0.78;
+    cursor: pointer;
+    outline: none;
+    transition:
+      background 120ms var(--ease-apple),
+      color 120ms var(--ease-apple),
+      opacity 120ms var(--ease-apple),
+      transform 120ms var(--ease-press);
+  }
+
+  .caelestia-notch:hover .notch-icon-btn:not(:disabled):not(.shield-off) {
+    opacity: 1;
+    color: var(--ink-2);
+  }
+
+  .notch-icon-btn.shield-off {
+    opacity: 0.32;
+  }
+
+  .caelestia-notch:hover .notch-icon-btn.shield-off:not(:disabled) {
+    opacity: 0.52;
+  }
+
+  .notch-icon-btn.bookmarked {
+    color: var(--accent);
+    opacity: 1;
+  }
+
+  .notch-icon-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--ink-1);
+    opacity: 1;
+  }
+
+  .notch-icon-btn.bookmarked:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--accent);
+  }
+
+  .caelestia-notch.light .notch-icon-btn:hover:not(:disabled) {
+    background: rgba(0, 0, 0, 0.065);
+  }
+
+  .notch-icon-btn:active:not(:disabled) {
+    transform: scale(0.94);
+  }
+
+  .notch-icon-btn:disabled {
+    opacity: 0.28;
+    cursor: default;
+  }
+
+  .notch-url-pill {
+    width: 100%;
+    min-width: 0;
+    height: 28px;
+    padding: 0 11px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    border: 1px solid rgba(255, 255, 255, 0.075);
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.055);
+    color: #f5f5f7;
+    font-size: 12.5px;
+    cursor: text;
+    outline: none;
+    transition:
+      background 120ms var(--ease-apple),
+      border-color 120ms var(--ease-apple);
+  }
+
+  .caelestia-notch.light .notch-url-pill {
+    background: rgba(0, 0, 0, 0.05);
+    border-color: rgba(0, 0, 0, 0.07);
+    color: var(--ink-1);
+  }
+
+  .notch-url-pill:hover {
+    background: rgba(255, 255, 255, 0.09);
+    border-color: rgba(255, 255, 255, 0.13);
+  }
+
+  .caelestia-notch.light .notch-url-pill:hover {
+    background: rgba(0, 0, 0, 0.08);
+    border-color: rgba(0, 0, 0, 0.11);
+  }
+
+  .notch-url-domain {
+    font-weight: 540;
+    letter-spacing: -0.01em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* ========================================================================
+     Zen Browser Floating Command Bar
+     ======================================================================== */
+  .command-shell {
+    position: fixed;
+    top: 22vh;
+    left: 50%;
+    transform: translate3d(-50%, 0, 0);
+    width: min(580px, calc(100vw - 48px));
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: auto;
+    will-change: transform, opacity;
+  }
+
+  .command-shell.direction-up {
+    top: auto;
+    bottom: 22vh;
+    flex-direction: column-reverse;
+  }
+
+  .command-shell.standby-catcher {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .command-capsule {
+    height: 50px;
+    padding: 0 12px 0 16px;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    border-radius: 16px;
+    border: 1px solid var(--border-hairline);
+    background: var(--sheet-bg);
+    backdrop-filter: var(--sheet-blur);
+    box-shadow: var(--sheet-shadow);
+    flex-shrink: 0;
   }
 
   :global(.command-search-icon) {
@@ -1403,594 +2612,258 @@
   .command-input {
     flex: 1;
     min-width: 0;
-    height: 42px;
+    height: 100%;
+    padding: 0;
     border: none;
-    outline: none;
     background: transparent;
-    font-size: 14px;
-    font-weight: 450;
     color: var(--ink-1);
+    font-size: 15px;
+    font-weight: 450;
+    letter-spacing: -0.01em;
+    outline: none;
   }
 
   .command-input::placeholder {
     color: var(--ink-3);
   }
 
-  .command-form:focus-within {
-    border-color: var(--ink-3);
-    background: var(--capsule-bg);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-  }
-
-  .command-mode-row {
-    padding: 0 10px;
-  }
-
-  .command-mode-row :global(.seg-track) {
-    width: 100%;
-  }
-
-  .command-shortcuts {
-    padding: 8px 13px 10px;
-    color: var(--ink-3);
-    display: flex;
+  .command-ai-hint {
+    height: 26px;
+    padding: 0 8px;
+    display: inline-flex;
     align-items: center;
-    justify-content: center;
-    flex-wrap: wrap;
-    gap: 5px 12px;
-    font-size: 10.5px;
-  }
-
-  .command-shortcuts span {
-    white-space: nowrap;
-  }
-
-  .command-shortcuts kbd {
-    margin-right: 3px;
-    padding: 1px 4px;
-    border: 1px solid var(--stage-border);
-    border-radius: 4px;
-    background: var(--chip-bg);
+    gap: 4px;
+    flex-shrink: 0;
+    border: none;
+    border-radius: 8px;
+    background: var(--fill-1);
     color: var(--ink-2);
-    font-family: inherit;
-    font-size: 9.5px;
+    font-size: 11px;
+    font-weight: 550;
+    cursor: pointer;
+    transition:
+      background 120ms var(--ease-apple),
+      color 120ms var(--ease-apple);
   }
 
-  .command-gemini-answer:not(:empty) {
-    margin: 0 10px 10px;
+  .command-ai-hint:hover {
+    background: var(--accent-soft);
+    color: var(--accent);
   }
 
-  .command-list {
-    border-top: 1px solid rgba(128, 138, 156, 0.12);
-    padding: 6px 8px 8px;
-    max-height: 240px;
+  .command-ai-hint kbd {
+    font-family: var(--font-sans);
+    font-size: 10.5px;
+    font-weight: 500;
+    opacity: 0.78;
+  }
+
+  .command-suggestions {
+    max-height: min(52vh, 380px);
     overflow-y: auto;
+    padding: 6px;
+    border-radius: 14px;
+    border: 1px solid var(--border-hairline);
+    background: var(--sheet-bg);
+    backdrop-filter: var(--sheet-blur);
+    box-shadow: var(--sheet-shadow);
+  }
+
+  .suggestion-group {
     display: flex;
     flex-direction: column;
     gap: 2px;
   }
 
-  .command-item {
+  .suggestion-group-label {
+    padding: 6px 10px 4px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: var(--ink-3);
+  }
+
+  .suggestion-divider {
+    height: 1px;
+    margin: 6px 8px;
+    background: var(--border-hairline);
+  }
+
+  .suggestion-row {
+    width: 100%;
+    height: 38px;
+    padding: 0 10px;
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 8px 10px;
-    border-radius: 10px;
     border: none;
+    border-radius: 10px;
     background: transparent;
-    cursor: pointer;
-    text-align: left;
-    transition:
-      background 110ms ease,
-      transform 260ms var(--ease-spring);
-  }
-
-  .command-item:hover,
-  .command-item.active {
-    background: var(--row-hover);
-  }
-
-  .command-item:active {
-    transform: scale(0.975);
-    transition: transform 55ms var(--ease-press);
-  }
-
-  .item-title {
-    flex: 1;
-    font-size: 13px;
     color: var(--ink-1);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+    transition: background 100ms var(--ease-apple);
   }
 
-  .item-domain {
-    font-size: 11.5px;
+  .suggestion-row:hover,
+  .suggestion-row.active {
+    background: var(--fill-active);
+  }
+
+  .suggestion-icon-wrap {
+    width: 18px;
+    height: 18px;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
     color: var(--ink-3);
   }
 
-  .hover-drawer {
-    position: absolute;
-    padding: 10px;
-    background: var(--modal-bg);
-    backdrop-filter: blur(28px) saturate(135%);
-    border: 1px solid var(--modal-border);
-    box-shadow: var(--modal-shadow);
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    pointer-events: auto;
-    will-change: transform, opacity;
-  }
-
-  .drawer-essentials {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 6px;
-  }
-
-  .drawer-ess-btn {
-    height: 36px;
-    padding: 0;
-    border-radius: 10px;
-    border: none;
-    background: var(--tile-bg);
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-    transition:
-      background 120ms ease,
-      transform 280ms var(--ease-spring);
-  }
-
-  .drawer-ess-btn:hover {
-    background: var(--tile-hover);
-    transform: scale(1.04);
-  }
-
-  .drawer-ess-btn:active {
-    transform: scale(0.88);
-    transition: transform 55ms var(--ease-press);
-  }
-
-  .drawer-newtab {
-    height: 34px;
-    padding: 0 10px;
-    flex-shrink: 0;
-    border-radius: 9px;
-    border: none;
-    background: transparent;
-    color: var(--ink-2);
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    font-size: 13px;
-    cursor: pointer;
-    transition:
-      background 120ms ease,
-      color 120ms ease,
-      transform 260ms var(--ease-spring);
-  }
-
-  .drawer-newtab:hover {
-    background: var(--row-hover);
-    color: var(--ink-1);
-  }
-
-  .drawer-newtab:active {
-    transform: scale(0.965);
-    transition: transform 55ms var(--ease-press);
-  }
-
-  .drawer-tabs {
+  .suggestion-title {
     flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    overflow-y: auto;
-  }
-
-  .drawer-tab {
-    height: 34px;
-    padding: 0 10px;
-    flex-shrink: 0;
-    border-radius: 10px;
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    cursor: pointer;
-    transition:
-      background 120ms ease,
-      transform 260ms var(--ease-spring);
-  }
-
-  .drawer-tab:hover {
-    background: var(--row-hover);
-  }
-
-  .drawer-tab:active {
-    transform: scale(0.97);
-    transition: transform 55ms var(--ease-press);
-  }
-
-  .drawer-tab.active {
-    background: var(--capsule-bg);
-    box-shadow: var(--capsule-shadow);
-  }
-
-  .drawer-close {
-    width: 20px;
-    height: 20px;
-    padding: 0;
-    flex: 0 0 20px;
-    border: none;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--ink-2);
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-    transition:
-      background 100ms ease,
-      color 100ms ease,
-      transform 340ms var(--ease-spring);
-  }
-
-  .drawer-close:hover {
-    background: var(--chip-active);
-    color: var(--ink-1);
-  }
-
-  .drawer-close :global(svg),
-  .drawer-ess-btn :global(svg) {
-    display: block;
-  }
-
-  .drawer-tab:has(.drawer-close:hover):active {
-    transform: none;
-  }
-
-  .drawer-tab:focus-visible {
-    outline-offset: -2px;
-  }
-
-  .drawer-close:active {
-    transform: scale(0.85);
-  }
-
-  .settings-popover {
-    position: absolute;
-    top: 46px;
-    right: 12px;
-    width: 300px;
-    max-height: calc(100vh - 64px);
-    overflow-y: auto;
-    padding: 14px;
-    border-radius: 16px;
-    background: var(--modal-bg);
-    backdrop-filter: blur(28px) saturate(135%);
-    border: 1px solid var(--modal-border);
-    box-shadow: var(--modal-shadow);
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    pointer-events: auto;
-    will-change: transform, opacity;
-  }
-
-  .setting-row.toggle {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 12.5px;
-    color: var(--ink-1);
-  }
-
-  .switch {
-    width: 36px;
-    height: 20px;
-    border-radius: 999px;
-    border: none;
-    background: var(--chip-bg);
-    padding: 2.5px;
-    cursor: pointer;
-    display: flex;
-    align-items: center;
-    transition:
-      background 160ms ease,
-      transform 260ms var(--ease-spring);
-  }
-
-  .switch:active {
-    transform: scale(0.93);
-    transition: transform 55ms var(--ease-press);
-  }
-
-  .switch.on {
-    background: var(--accent);
-  }
-
-  .switch .thumb {
-    width: 15px;
-    height: 15px;
-    border-radius: 999px;
-    background: var(--accent-fg);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
-    transition:
-      transform 260ms var(--ease-spring),
-      width 90ms var(--ease-press);
-  }
-
-  .switch:active .thumb {
-    width: 19px;
-  }
-
-  .switch.on .thumb {
-    transform: translateX(16px);
-  }
-
-  .switch.on:active .thumb {
-    transform: translateX(12px);
-  }
-
-  .setting-block {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-
-  .block-label {
-    font-size: 11.5px;
-    color: var(--ink-2);
-  }
-
-  .seg-group {
-    display: flex;
-    gap: 3px;
-    padding: 3px;
-    border-radius: 10px;
-    background: var(--chip-bg);
-  }
-
-  .seg-group.wrap {
-    flex-wrap: wrap;
-  }
-
-  .seg-btn {
-    flex: 1;
-    min-width: 64px;
-    padding: 5px 7px;
-    border-radius: 7px;
-    border: none;
-    background: transparent;
-    font-size: 11.5px;
-    font-weight: 500;
-    color: var(--ink-2);
-    cursor: pointer;
-    transition:
-      background 130ms ease,
-      color 120ms ease,
-      transform 260ms var(--ease-spring);
-  }
-
-  .seg-btn:active {
-    transform: scale(0.94);
-    transition: transform 55ms var(--ease-press);
-  }
-
-  .seg-btn.active {
-    background: var(--chip-active);
-    color: var(--ink-1);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
-  }
-
-  .slider-row {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: 12px;
-  }
-
-  .slider-head {
-    display: flex;
-    justify-content: space-between;
-    color: var(--ink-2);
-  }
-
-  .tint-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .tint-reset {
-    height: 26px;
-    padding: 0 9px;
-    border-radius: 7px;
-    border: none;
-    background: var(--chip-bg);
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--ink-2);
-    display: inline-flex;
-    align-items: center;
-    cursor: pointer;
-    transition: background 120ms ease, color 120ms ease;
-  }
-
-  .tint-reset.active {
-    background: var(--chip-active);
-    color: var(--ink-1);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
-  }
-
-  .tint-swatch {
-    width: 22px;
-    height: 22px;
-    border-radius: 999px;
-    border: 2px solid transparent;
-    cursor: pointer;
-    transition: transform 200ms var(--ease-spring), border-color 120ms ease;
-  }
-
-  .tint-swatch:hover {
-    transform: scale(1.1);
-  }
-
-  .tint-swatch.active {
-    border-color: var(--ink-1);
-    transform: scale(1.06);
-  }
-
-  .mesh-colors {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .media-actions {
-    display: flex;
-    gap: 6px;
-  }
-
-  .action-pill {
-    flex: 1;
-    height: 30px;
-    padding: 0 10px;
-    border-radius: 8px;
-    border: none;
-    background: var(--chip-bg);
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--ink-1);
-    cursor: pointer;
-    transition: background 120ms ease, transform 240ms var(--ease-spring);
-  }
-
-  .action-pill.primary {
-    background: var(--chip-active);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
-  }
-
-  .action-pill:active {
-    transform: scale(0.96);
-  }
-
-  .media-filename {
-    font-size: 11px;
-    color: var(--ink-2);
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-weight: 480;
   }
 
-  .menu-popover {
-    position: absolute;
-    top: 46px;
-    right: 12px;
-    width: 262px;
+  .suggestion-kind,
+  .suggestion-meta {
+    flex-shrink: 0;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background: var(--fill-1);
+    color: var(--ink-2);
+    font-size: 10.5px;
+    font-weight: 500;
+  }
+
+  .suggestion-domain {
+    flex-shrink: 0;
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-3);
+    font-size: 11.5px;
+  }
+
+  /* ========================================================================
+     Floating Modal Layer (SettingsModal & Device Picker)
+     ======================================================================== */
+  .settings-modal-layer {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 24px;
+    pointer-events: none;
+  }
+
+  .settings-modal-frame {
+    max-width: 100%;
+    max-height: 100%;
+    pointer-events: auto;
+  }
+
+  /* ========================================================================
+     Shared Frosted Floating Popovers (Quick Settings / Appearance / Downloads)
+     ======================================================================== */
+  .sheet-popover {
+    position: fixed;
+    right: 10px;
     padding: 6px;
-    border-radius: 14px;
-    background: var(--modal-bg);
-    backdrop-filter: blur(28px) saturate(135%);
-    border: 1px solid var(--modal-border);
-    box-shadow: var(--modal-shadow);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+    border-radius: var(--radius-floating);
+    border: 1px solid var(--border-hairline);
+    background: var(--sheet-bg);
+    backdrop-filter: var(--sheet-blur);
+    box-shadow: var(--sheet-shadow);
     pointer-events: auto;
     will-change: transform, opacity;
   }
 
+  .sheet-sep {
+    height: 1px;
+    margin: 5px 6px;
+    background: var(--border-hairline);
+  }
+
+  .menu-popover {
+    width: 248px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
   .menu-item {
-    height: 33px;
-    padding: 0 10px;
-    border-radius: 9px;
-    border: none;
-    background: transparent;
-    color: var(--ink-1);
-    font-size: 12.5px;
+    width: 100%;
+    height: 32px;
+    padding: 0 9px;
     display: flex;
     align-items: center;
     gap: 9px;
-    cursor: pointer;
+    border: none;
+    border-radius: 9px;
+    background: transparent;
+    color: var(--ink-1);
+    font-size: 12.5px;
     text-align: left;
-    transition: background 110ms ease, transform 220ms var(--ease-spring);
+    cursor: pointer;
+    transition: background 100ms var(--ease-apple);
   }
 
   .menu-item:hover {
-    background: var(--row-hover);
+    background: var(--fill-2);
   }
 
-  .menu-item:active {
-    transform: scale(0.97);
+  .menu-item.danger {
+    color: var(--danger);
   }
 
   .menu-item.danger:hover {
-    background: rgba(220, 38, 38, 0.16);
+    background: var(--danger-soft);
   }
 
   .menu-label {
     flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .menu-shortcut {
-    font-size: 11px;
     color: var(--ink-3);
+    font-size: 11px;
   }
 
-  .menu-pill {
+  .status-pill {
     padding: 2px 7px;
     border-radius: 999px;
-    background: var(--chip-bg);
+    background: var(--fill-1);
     color: var(--ink-3);
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 600;
   }
 
-  .menu-pill.on {
-    background: var(--chip-active);
-    color: var(--ink-1);
-  }
-
-  .menu-dot {
-    width: 8px;
-    height: 8px;
-    margin: 0 3px;
-    border-radius: 999px;
-    background: var(--ink-3);
-    opacity: 0.45;
-  }
-
-  .menu-dot.on {
-    background: var(--accent);
-    opacity: 1;
-  }
-
-  .menu-sep {
-    height: 1px;
-    margin: 4px 8px;
-    background: var(--divider-bg);
-  }
-
-  .menu-block {
-    padding: 4px 4px 2px;
+  .status-pill.on {
+    background: var(--accent-soft);
+    color: var(--accent);
   }
 
   .menu-zoom-row {
+    height: 34px;
+    padding: 0 6px 0 9px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 4px 10px;
     gap: 8px;
   }
 
   .menu-zoom-title {
-    font-size: 12.5px;
+    font-size: 12px;
     color: var(--ink-2);
   }
 
@@ -2000,169 +2873,184 @@
     gap: 3px;
   }
 
-  .zoom-btn,
-  .zoom-value {
+  .icon-pill-btn {
+    width: 24px;
     height: 24px;
-    min-width: 24px;
-    padding: 0 6px;
-    border-radius: 7px;
-    border: none;
-    background: var(--chip-bg);
-    color: var(--ink-1);
-    font-size: 11px;
     display: grid;
     place-items: center;
+    border: none;
+    border-radius: 7px;
+    background: var(--fill-1);
+    color: var(--ink-1);
+    cursor: pointer;
+    transition: background 100ms var(--ease-apple);
+  }
+
+  .icon-pill-btn:hover:not(:disabled) {
+    background: var(--fill-2);
+  }
+
+  .icon-pill-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .zoom-value {
+    min-width: 44px;
+    height: 24px;
+    padding: 0 6px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--ink-1);
+    font-size: 11.5px;
+    font-weight: 550;
     cursor: pointer;
   }
 
-  .zoom-btn:disabled,
+  .zoom-value:hover:not(:disabled) {
+    background: var(--fill-1);
+  }
+
   .zoom-value:disabled {
     opacity: 0.35;
     cursor: default;
   }
 
-  .device-modal {
-    position: absolute;
-    top: 20vh;
-    left: 50%;
-    transform: translateX(-50%);
-    width: min(440px, calc(100vw - 40px));
-    padding: 16px;
-    border-radius: 16px;
-    background: var(--modal-bg);
-    backdrop-filter: blur(28px) saturate(135%);
-    border: 1px solid var(--modal-border);
-    box-shadow: var(--modal-shadow);
+  /* Quick Appearance Popover (Control Center style) */
+  .appearance-popover {
+    width: 340px;
+    max-height: calc(100vh - 60px);
+    overflow-y: auto;
+    padding: 12px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    pointer-events: auto;
-    will-change: transform, opacity;
+    gap: 11px;
   }
 
-  .device-head {
+  .popover-head {
     display: flex;
-    flex-direction: column;
-    gap: 3px;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 2px;
   }
 
-  .device-title {
-    font-size: 14.5px;
-    font-weight: 600;
+  .popover-title {
+    font-size: 13px;
+    font-weight: 620;
     color: var(--ink-1);
   }
 
-  .device-origin {
+  .text-action-btn {
+    border: none;
+    background: transparent;
+    color: var(--accent);
     font-size: 11.5px;
-    color: var(--ink-3);
+    font-weight: 550;
+    padding: 3px 6px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 110ms var(--ease-apple);
   }
 
-  .device-list {
-    max-height: 220px;
+  .text-action-btn:hover {
+    background: var(--accent-soft);
+  }
+
+  .cc-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .cc-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-2);
+    padding: 0 2px;
+  }
+
+  .swatch-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+    padding: 2px;
+  }
+
+  .accent-swatch {
+    width: 22px;
+    height: 22px;
+    border: none;
+    border-radius: 999px;
+    cursor: pointer;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+    transition:
+      transform 140ms var(--ease-spring),
+      box-shadow 140ms var(--ease-apple);
+  }
+
+  .accent-swatch:hover {
+    transform: scale(1.1);
+  }
+
+  .accent-swatch.active {
+    box-shadow:
+      0 0 0 2px var(--sheet-bg),
+      0 0 0 4px var(--ink-1);
+  }
+
+  .material-seg :global(.seg-btn) {
+    flex: 1 0 auto;
+    min-width: 0;
+    padding: 0 7px;
+    font-size: 11px;
+  }
+
+  .cc-slider.disabled {
+    opacity: 0.45;
+  }
+
+  .cc-slider {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 0 2px;
+  }
+
+  .cc-slider-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+
+  /* Downloads Popover */
+  .downloads-popover {
+    width: 312px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .download-list {
+    max-height: 280px;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 4px;
   }
 
-  .device-empty {
-    padding: 20px 12px;
-    text-align: center;
-    font-size: 12px;
-    color: var(--ink-2);
-  }
-
-  .device-item {
-    padding: 10px 12px;
-    border-radius: 10px;
-    border: 1px solid transparent;
-    background: var(--chip-bg);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    cursor: pointer;
-    text-align: left;
-  }
-
-  .device-item.selected {
-    background: var(--chip-active);
-    border-color: var(--pane-divider);
-  }
-
-  .device-name {
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--ink-1);
-  }
-
-  .device-ids {
-    font-size: 11px;
-    color: var(--ink-3);
-    font-family: monospace;
-  }
-
-  .device-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-  }
-
-  .item-kind {
-    padding: 1px 6px;
-    border-radius: 6px;
-    background: var(--chip-bg);
-    color: var(--ink-2);
-    font-size: 10.5px;
-    font-weight: 500;
-  }
-
-  .downloads-popover,
-  .password-popover {
-    width: 310px;
-    padding: 12px;
-    gap: 10px;
-  }
-
-  .popover-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .popover-title {
-    font-size: 13px;
-    font-weight: 600;
-  }
-
-  .clear-btn {
-    border: none;
-    background: transparent;
-    color: var(--ink-2);
-    font-size: 11px;
-    cursor: pointer;
-  }
-
-  .clear-btn:hover {
-    color: var(--ink-1);
-  }
-
-  .download-list {
-    max-height: 240px;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
   .download-row {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 8px 10px;
+    gap: 10px;
+    padding: 8px 9px;
     border-radius: 10px;
-    background: var(--chip-bg);
+    background: var(--fill-1);
   }
 
   .download-meta {
@@ -2174,8 +3062,8 @@
   }
 
   .download-name {
-    font-size: 12px;
-    font-weight: 500;
+    font-size: 12.5px;
+    font-weight: 520;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -2189,49 +3077,194 @@
   .progress-track {
     height: 3px;
     border-radius: 999px;
-    background: var(--row-hover);
+    background: var(--fill-2);
     overflow: hidden;
     margin-top: 2px;
   }
 
   .progress-fill {
     height: 100%;
+    border-radius: 999px;
     background: var(--accent);
-    transition: width 160ms linear;
+    transition: width 160ms var(--ease-apple);
   }
 
   .download-actions {
-    display: flex;
-    gap: 4px;
     flex-shrink: 0;
+  }
+
+  /* Password & Autofill Popovers */
+  .password-popover {
+    width: 300px;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
   }
 
   .pw-head {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 10px;
   }
 
+  .pw-icon-wrap {
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    border-radius: 9px;
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .pw-copy {
+    min-width: 0;
+  }
+
   .autofill-popover {
-    position: absolute;
+    right: auto;
     padding: 6px;
-    border-radius: 12px;
-    background: var(--modal-bg);
-    backdrop-filter: blur(24px) saturate(135%);
-    border: 1px solid var(--modal-border);
-    box-shadow: var(--modal-shadow);
     display: flex;
     flex-direction: column;
     gap: 2px;
-    pointer-events: auto;
   }
 
   .autofill-label {
-    padding: 4px 8px 3px;
+    padding: 4px 9px 3px;
     font-size: 10.5px;
+    font-weight: 600;
     color: var(--ink-3);
+  }
+
+  /* Device Picker Modal */
+  .device-modal {
+    width: min(400px, calc(100vw - 48px));
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    border-radius: var(--radius-modal);
+    border: 1px solid var(--border-hairline);
+    background: var(--sheet-bg);
+    backdrop-filter: var(--sheet-blur);
+    box-shadow: var(--sheet-shadow);
+    pointer-events: auto;
+    will-change: transform, opacity;
+  }
+
+  .device-head {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .dialog-title {
+    font-size: 14px;
+    font-weight: 620;
+    color: var(--ink-1);
+  }
+
+  .dialog-sub {
+    font-size: 12px;
+    color: var(--ink-2);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .device-list {
+    max-height: 220px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .device-item {
+    width: 100%;
+    padding: 10px 11px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border: none;
+    border-radius: 10px;
+    background: var(--fill-1);
+    color: var(--ink-1);
+    font-size: 12.5px;
+    text-align: left;
+    cursor: pointer;
+    transition: background 110ms var(--ease-apple);
+  }
+
+  .device-item:hover {
+    background: var(--fill-2);
+  }
+
+  .device-item.selected {
+    background: var(--accent-soft);
+    color: var(--ink-1);
+  }
+
+  .device-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+
+  .device-ids {
+    flex-shrink: 0;
+    font-size: 11px;
+    color: var(--ink-3);
+  }
+
+  .empty-state {
+    padding: 16px 10px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--ink-2);
+  }
+
+  .dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 7px;
+  }
+
+  .action-pill {
+    height: 30px;
+    padding: 0 14px;
+    border: none;
+    border-radius: 9px;
+    background: var(--fill-1);
+    color: var(--ink-1);
+    font-size: 12.5px;
+    font-weight: 550;
+    cursor: pointer;
+    transition:
+      background 110ms var(--ease-apple),
+      opacity 110ms var(--ease-apple);
+  }
+
+  .action-pill:hover:not(:disabled) {
+    background: var(--fill-2);
+  }
+
+  .action-pill.primary {
+    background: var(--accent);
+    color: var(--accent-fg);
+  }
+
+  .action-pill.primary:hover:not(:disabled) {
+    filter: brightness(1.06);
+  }
+
+  .action-pill:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
 </style>

@@ -1,17 +1,15 @@
 import fs from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, screen, type Rectangle } from 'electron';
 import type { BackdropMaterial } from '@shared/types/theme';
 import { applyWin32WindowBackdrop } from './Win32Blur';
 
-/**
- * Chromium disables ClearType/subpixel antialiasing for any window whose
- * backing surface contains alpha. That is the real reason the UI text looked
- * jagged: the window was created with `#00000000`. Keep the *window* opaque
- * and let the glass themes live in CSS; this restores native font smoothing.
- */
-function resolveOpaqueBackground(isDark: boolean): string {
-  return isDark ? '#12161f' : '#f6f7fb';
+function resolveWindowBackgroundColor(material: BackdropMaterial, isDark: boolean): string {
+  if (material === 'solid') {
+    return isDark ? '#1c1c1e' : '#f5f5f7';
+  }
+  return '#00000000';
 }
 
 function resolveAppIconPath(): string | undefined {
@@ -21,18 +19,52 @@ function resolveAppIconPath(): string | undefined {
   return fs.existsSync(candidate) ? candidate : undefined;
 }
 
-export function getRendererEntry(subpath: 'shell' | 'overlay' | 'settings'): {
+export function getRendererEntry(subpath: 'shell' | 'overlay'): {
   type: 'url' | 'file';
   value: string;
 } {
-  const devBase = process.env['ELECTRON_RENDERER_URL'];
+  const devBase = !app.isPackaged ? process.env['ELECTRON_RENDERER_URL'] : undefined;
   if (devBase) {
-    return { type: 'url', value: `${devBase}/${subpath}/index.html` };
+    try {
+      const parsed = new URL(devBase);
+      if (
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+      ) {
+        const base = devBase.replace(/\/+$/, '');
+        return { type: 'url', value: `${base}/${subpath}/index.html` };
+      }
+    } catch {
+      // Ignore invalid dev URL
+    }
   }
   return {
     type: 'file',
     value: join(__dirname, '../renderer', subpath, 'index.html')
   };
+}
+
+export function isAllowedRendererUrl(
+  rawUrl: string,
+  entry: { type: 'url' | 'file'; value: string }
+): boolean {
+  try {
+    const candidate = new URL(rawUrl);
+    if (entry.type === 'url') {
+      const expected = new URL(entry.value);
+      return (
+        candidate.protocol === expected.protocol &&
+        candidate.host === expected.host &&
+        candidate.pathname === expected.pathname
+      );
+    }
+    const expected = pathToFileURL(entry.value);
+    const norm = (p: string) =>
+      process.platform === 'win32' ? decodeURIComponent(p).toLowerCase() : decodeURIComponent(p);
+    return candidate.protocol === 'file:' && norm(candidate.pathname) === norm(expected.pathname);
+  } catch {
+    return false;
+  }
 }
 
 export class WindowManager {
@@ -65,7 +97,7 @@ export class WindowManager {
       minHeight: 500,
       frame: false,
       transparent: false,
-      backgroundColor: resolveOpaqueBackground(initialDark),
+      backgroundColor: resolveWindowBackgroundColor(initialMaterial, initialDark),
       icon: resolveAppIconPath(),
       show: false,
       webPreferences: {
@@ -77,14 +109,13 @@ export class WindowManager {
     });
 
     this.win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    this.win.webContents.on('will-navigate', (event, url) => {
-      const entry = getRendererEntry('shell');
-      const allowedPrefix =
-        entry.type === 'url' ? entry.value : `file:///${entry.value.replace(/\\/g, '/')}`;
-      if (!url.toLowerCase().startsWith(allowedPrefix.toLowerCase())) {
+    const guardShellNav = (event: Electron.Event, url: string) => {
+      if (!isAllowedRendererUrl(url, getRendererEntry('shell'))) {
         event.preventDefault();
       }
-    });
+    };
+    this.win.webContents.on('will-navigate', guardShellNav);
+    this.win.webContents.on('will-redirect', guardShellNav);
 
     this.restoreBounds = this.win.getBounds();
     this.applyBackdrop(initialMaterial, initialDark, true);
@@ -92,7 +123,7 @@ export class WindowManager {
     this.win.on('show', () => {
       this.isFocused = this.win.isFocused();
       this.isMinimizedState = this.win.isMinimized();
-      this.applyBackdrop(this.currentMaterial, this.currentDark, true);
+      this.applyBackdrop(this.currentMaterial, this.currentDark, false);
       this.onWindowStateChange();
     });
 
@@ -199,11 +230,11 @@ export class WindowManager {
   }
 
   applyBackdrop(material: BackdropMaterial, isDark: boolean, force = false): void {
-    const darkChanged = isDark !== this.currentDark;
+    const colorChanged = isDark !== this.currentDark || material !== this.currentMaterial;
     this.currentMaterial = material;
     this.currentDark = isDark;
-    if (darkChanged && !this.win.isDestroyed()) {
-      this.win.setBackgroundColor(resolveOpaqueBackground(isDark));
+    if (colorChanged && !this.win.isDestroyed()) {
+      this.win.setBackgroundColor(resolveWindowBackgroundColor(material, isDark));
     }
     const roundFree = this.customMaximized || this.isBrowserFullscreen;
     const key = `${material}:${isDark ? 1 : 0}:${roundFree ? 1 : 0}`;
@@ -214,6 +245,10 @@ export class WindowManager {
 
   isMaximized(): boolean {
     return this.customMaximized || (!this.win.isDestroyed() && this.win.isMaximized());
+  }
+
+  isWindowFocused(): boolean {
+    return this.isFocused;
   }
 
   isGpuPaused(): boolean {

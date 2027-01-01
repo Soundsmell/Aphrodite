@@ -7,12 +7,13 @@ import {
   DEFAULT_SETTINGS,
   type AddressBarFormat,
   type AnimationPreset,
-  type GeminiIntegrationMode,
-  type SearchMode,
   type BookmarkDraft,
   type BookmarkFolder,
   type BookmarkItem,
   type BrowserSettings,
+  type ClockFormat,
+  type CommandDropdownDirection,
+  type CommandSuggestionOrder,
   type DeviceKind,
   type DevicePermissionRecord,
   type HistoryEntry,
@@ -27,24 +28,31 @@ import { getHostname, isSafeNavigationUrl, normalizeStrictOrigin } from '@shared
 import { sanitizeShortcutBindings } from '@shared/utils/shortcuts';
 import type {
   BackdropMaterial,
-  BackgroundConfig,
-  BackgroundLayerType,
   ColorScheme,
-  LightVariant,
-  MeshBackgroundConfig,
+  DockNewTabPosition,
+  ScrollTopBarMode,
   SidebarMode,
-  ThemeConfig
+  SidebarPosition,
+  ThemeConfig,
+  UiDensity
 } from '@shared/types/theme';
 
 const COLOR_SCHEMES = new Set<ColorScheme>(['system', 'light', 'dark']);
-const LIGHT_VARIANTS = new Set<LightVariant>(['crystal', 'frost']);
-const MATERIALS = new Set<BackdropMaterial>(['blur', 'acrylic', 'mica', 'tabbed', 'pure', 'solid']);
+const MATERIALS = new Set<BackdropMaterial>(['acrylic', 'mica', 'tabbed', 'solid']);
+const CURRENT_UI_MIGRATION_VERSION = 6;
+const SCROLL_TOP_BAR_MODES = new Set<ScrollTopBarMode>(['dynamic-pill', 'always-pill', 'fixed']);
 const SIDEBAR_MODES = new Set<SidebarMode>(['expanded', 'mini', 'compact']);
+const SIDEBAR_POSITIONS = new Set<SidebarPosition>(['left', 'right']);
+const DOCK_NEW_TAB_POSITIONS = new Set<DockNewTabPosition>(['top', 'bottom']);
+const UI_DENSITIES = new Set<UiDensity>(['compact', 'comfortable']);
 const SEARCH_ENGINES = new Set<SearchEngine>(['google', 'naver', 'duckduckgo', 'custom']);
-const SEARCH_MODES = new Set<SearchMode>(['search', 'google-ai', 'gemini']);
-const GEMINI_INTEGRATION_MODES = new Set<GeminiIntegrationMode>(['web', 'api']);
+const CLOCK_FORMATS = new Set<ClockFormat>(['24h', '12h']);
+const COMMAND_DROPDOWN_DIRECTIONS = new Set<CommandDropdownDirection>(['down', 'up']);
+const COMMAND_SUGGESTION_ORDERS = new Set<CommandSuggestionOrder>([
+  'autocomplete-first',
+  'sites-first'
+]);
 const ANIMATION_PRESETS = new Set<AnimationPreset>(['gentle', 'balanced', 'snappy']);
-const BG_LAYER_TYPES = new Set<BackgroundLayerType>(['none', 'mesh', 'image', 'video', 'aurora']);
 const DEVICE_KINDS = new Set<DeviceKind>(['hid', 'usb', 'serial']);
 const ADDRESS_BAR_FORMATS = new Set<AddressBarFormat>(['domain', 'host', 'origin', 'path', 'full']);
 const SITE_PERMISSION_KINDS = new Set<SitePermissionKind>([
@@ -88,37 +96,9 @@ function sanitizeHexColor(value: unknown, fallback: string): string {
     : fallback;
 }
 
-function sanitizeNullableHexColor(value: unknown, fallback: string | null): string | null {
-  if (value === null || value === '') return null;
-  if (typeof value === 'string' && HEX_COLOR_RE.test(value.trim())) {
-    return value.trim().toLowerCase();
-  }
-  return fallback;
-}
-
-function sanitizeMesh(raw: unknown, base: MeshBackgroundConfig): MeshBackgroundConfig {
-  const input = (raw && typeof raw === 'object' ? raw : {}) as Partial<MeshBackgroundConfig>;
-  return {
-    color1: sanitizeHexColor(input.color1, base.color1),
-    color2: sanitizeHexColor(input.color2, base.color2),
-    color3: sanitizeHexColor(input.color3, base.color3),
-    angle: clampNumber(input.angle, 0, 360, base.angle, true)
-  };
-}
-
-function sanitizeBackground(raw: unknown, base: BackgroundConfig): BackgroundConfig {
-  const input = (raw && typeof raw === 'object' ? raw : {}) as Partial<BackgroundConfig>;
-  return {
-    type: BG_LAYER_TYPES.has(input.type as BackgroundLayerType)
-      ? (input.type as BackgroundLayerType)
-      : base.type,
-    opacity: Number(clampNumber(input.opacity, 0.05, 1, base.opacity).toFixed(2)),
-    blurPx: clampNumber(input.blurPx, 0, 40, base.blurPx, true),
-    mediaPath: typeof input.mediaPath === 'string' ? input.mediaPath : base.mediaPath,
-    mediaFileName: typeof input.mediaFileName === 'string' ? input.mediaFileName : base.mediaFileName,
-    mesh: sanitizeMesh(input.mesh, base.mesh),
-    auroraSpeed: Number(clampNumber(input.auroraSpeed, 0.2, 2, base.auroraSpeed).toFixed(2))
-  };
+function sanitizeMaterial(raw: unknown, fallback: BackdropMaterial): BackdropMaterial {
+  if (raw === 'pure' || raw === 'blur') return 'acrylic';
+  return MATERIALS.has(raw as BackdropMaterial) ? (raw as BackdropMaterial) : fallback;
 }
 
 function sanitizeTheme(raw: unknown, base: ThemeConfig): ThemeConfig {
@@ -127,24 +107,26 @@ function sanitizeTheme(raw: unknown, base: ThemeConfig): ThemeConfig {
     colorScheme: COLOR_SCHEMES.has(input.colorScheme as ColorScheme)
       ? (input.colorScheme as ColorScheme)
       : base.colorScheme,
-    lightVariant: LIGHT_VARIANTS.has(input.lightVariant as LightVariant)
-      ? (input.lightVariant as LightVariant)
-      : base.lightVariant,
-    material: MATERIALS.has(input.material as BackdropMaterial)
-      ? (input.material as BackdropMaterial)
-      : base.material,
+    material: sanitizeMaterial(input.material, base.material),
     glassOpacity: Number(clampNumber(input.glassOpacity, 0, 0.95, base.glassOpacity).toFixed(2)),
-    specularRim: Number(clampNumber(input.specularRim, 0, 1, base.specularRim).toFixed(2)),
-    customTint:
-      input.customTint === undefined
-        ? base.customTint
-        : sanitizeNullableHexColor(input.customTint, base.customTint),
-    chameleonEnabled:
-      typeof input.chameleonEnabled === 'boolean' ? input.chameleonEnabled : base.chameleonEnabled,
+    accentColor: sanitizeHexColor(input.accentColor, base.accentColor),
+    sidebarPosition: SIDEBAR_POSITIONS.has(input.sidebarPosition as SidebarPosition)
+      ? (input.sidebarPosition as SidebarPosition)
+      : base.sidebarPosition,
+    dockNewTabPosition: DOCK_NEW_TAB_POSITIONS.has(
+      input.dockNewTabPosition as DockNewTabPosition
+    )
+      ? (input.dockNewTabPosition as DockNewTabPosition)
+      : base.dockNewTabPosition,
+    uiDensity: UI_DENSITIES.has(input.uiDensity as UiDensity)
+      ? (input.uiDensity as UiDensity)
+      : base.uiDensity,
     padding: clampNumber(input.padding, 0, 20, base.padding, true),
     borderRadius: clampNumber(input.borderRadius, 0, 24, base.borderRadius, true),
     sidebarWidth: clampNumber(input.sidebarWidth, 180, 380, base.sidebarWidth, true),
-    background: sanitizeBackground(input.background, base.background)
+    scrollTopBarMode: SCROLL_TOP_BAR_MODES.has(input.scrollTopBarMode as ScrollTopBarMode)
+      ? (input.scrollTopBarMode as ScrollTopBarMode)
+      : base.scrollTopBarMode
   };
 }
 
@@ -250,12 +232,27 @@ function sanitizeSettings(raw: unknown, base: BrowserSettings): BrowserSettings 
       typeof input.essentialsEnabled === 'boolean' ? input.essentialsEnabled : base.essentialsEnabled,
     showEmptyClock:
       typeof input.showEmptyClock === 'boolean' ? input.showEmptyClock : base.showEmptyClock,
-    showNewTabSearch:
-      typeof input.showNewTabSearch === 'boolean' ? input.showNewTabSearch : base.showNewTabSearch,
-    showNewTabShortcuts:
-      typeof input.showNewTabShortcuts === 'boolean'
-        ? input.showNewTabShortcuts
-        : base.showNewTabShortcuts,
+    clockFormat: CLOCK_FORMATS.has(input.clockFormat as ClockFormat)
+      ? (input.clockFormat as ClockFormat)
+      : base.clockFormat,
+    commandDropdownDirection: COMMAND_DROPDOWN_DIRECTIONS.has(
+      input.commandDropdownDirection as CommandDropdownDirection
+    )
+      ? (input.commandDropdownDirection as CommandDropdownDirection)
+      : base.commandDropdownDirection,
+    commandSuggestionOrder: COMMAND_SUGGESTION_ORDERS.has(
+      input.commandSuggestionOrder as CommandSuggestionOrder
+    )
+      ? (input.commandSuggestionOrder as CommandSuggestionOrder)
+      : base.commandSuggestionOrder,
+    commandShowAutocomplete:
+      typeof input.commandShowAutocomplete === 'boolean'
+        ? input.commandShowAutocomplete
+        : base.commandShowAutocomplete,
+    commandShowSites:
+      typeof input.commandShowSites === 'boolean'
+        ? input.commandShowSites
+        : base.commandShowSites,
     restoreSessionOnStartup:
       typeof input.restoreSessionOnStartup === 'boolean'
         ? input.restoreSessionOnStartup
@@ -278,6 +275,9 @@ function sanitizeSettings(raw: unknown, base: BrowserSettings): BrowserSettings 
     tabSleepEnabled:
       typeof input.tabSleepEnabled === 'boolean' ? input.tabSleepEnabled : base.tabSleepEnabled,
     tabSleepMinutes: clampNumber(input.tabSleepMinutes, 1, 120, base.tabSleepMinutes, true),
+    defaultZoomFactor: Number(
+      clampNumber(input.defaultZoomFactor, 0.75, 1.5, base.defaultZoomFactor).toFixed(2)
+    ),
     rememberSiteZoom:
       typeof input.rememberSiteZoom === 'boolean'
         ? input.rememberSiteZoom
@@ -306,18 +306,10 @@ function sanitizeSettings(raw: unknown, base: BrowserSettings): BrowserSettings 
       typeof input.customSearchEngineUrl === 'string'
         ? input.customSearchEngineUrl.trim().slice(0, 2048)
         : base.customSearchEngineUrl,
-    defaultSearchMode: SEARCH_MODES.has(input.defaultSearchMode as SearchMode)
-      ? (input.defaultSearchMode as SearchMode)
-      : base.defaultSearchMode,
     searchTooltipsEnabled:
       typeof input.searchTooltipsEnabled === 'boolean'
         ? input.searchTooltipsEnabled
         : base.searchTooltipsEnabled,
-    geminiIntegrationMode: GEMINI_INTEGRATION_MODES.has(
-      input.geminiIntegrationMode as GeminiIntegrationMode
-    )
-      ? (input.geminiIntegrationMode as GeminiIntegrationMode)
-      : base.geminiIntegrationMode,
     interfaceAnimationsEnabled:
       typeof input.interfaceAnimationsEnabled === 'boolean'
         ? input.interfaceAnimationsEnabled
@@ -354,6 +346,13 @@ function sanitizeBookmarkFolders(raw: unknown): BookmarkFolder[] {
   return output;
 }
 
+function sanitizeStoredFavicon(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 16_384) return '';
+  return trimmed;
+}
+
 function sanitizeBookmarks(raw: unknown): BookmarkItem[] {
   if (!Array.isArray(raw)) return [];
   const seenUrls = new Set<string>();
@@ -369,8 +368,8 @@ function sanitizeBookmarks(raw: unknown): BookmarkItem[] {
     valid.push({
       id: typeof b.id === 'string' && b.id ? b.id : `bm-${randomUUID().slice(0, 8)}`,
       url: b.url,
-      title: typeof b.title === 'string' && b.title.trim() ? b.title.trim() : b.url,
-      favicon: typeof b.favicon === 'string' ? b.favicon : '',
+      title: typeof b.title === 'string' && b.title.trim() ? b.title.trim().slice(0, 512) : b.url,
+      favicon: sanitizeStoredFavicon(b.favicon),
       folderId: typeof b.folderId === 'string' && b.folderId ? b.folderId : null,
       createdAt: typeof b.createdAt === 'number' ? b.createdAt : Date.now()
     });
@@ -390,8 +389,8 @@ function sanitizeHistory(raw: unknown): HistoryEntry[] {
     valid.push({
       id: typeof h.id === 'string' && h.id ? h.id : `hist-${randomUUID().slice(0, 8)}`,
       url: h.url,
-      title: typeof h.title === 'string' && h.title.trim() ? h.title.trim() : h.url,
-      favicon: typeof h.favicon === 'string' ? h.favicon : '',
+      title: typeof h.title === 'string' && h.title.trim() ? h.title.trim().slice(0, 512) : h.url,
+      favicon: sanitizeStoredFavicon(h.favicon),
       visitedAt: typeof h.visitedAt === 'number' ? h.visitedAt : Date.now(),
       visitCount: typeof h.visitCount === 'number' && h.visitCount > 0 ? Math.round(h.visitCount) : 1
     });
@@ -429,7 +428,7 @@ function sanitizeTransparentSites(raw: unknown): Record<string, boolean> {
 
 const MAX_SITE_ZOOM_ENTRIES = 500;
 
-function sanitizeSiteZoom(raw: unknown): Record<string, number> {
+function sanitizeSiteZoom(raw: unknown, baselineZoom = 1): Record<string, number> {
   const clean: Record<string, number> = Object.create(null) as Record<string, number>;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return clean;
   let count = 0;
@@ -438,7 +437,7 @@ function sanitizeSiteZoom(raw: unknown): Record<string, number> {
     if (!key || key.length > 512 || FORBIDDEN_KEYS.has(key)) continue;
     if (typeof value !== 'number' || !Number.isFinite(value)) continue;
     const clamped = Math.min(2.5, Math.max(0.5, Number(value.toFixed(2))));
-    if (Math.abs(clamped - 1) < 0.01) continue;
+    if (Math.abs(clamped - baselineZoom) < 0.01) continue;
     clean[key] = clamped;
     count += 1;
   }
@@ -566,7 +565,8 @@ export class LocalStateStore {
     );
     this.history = sanitizeHistory(this.loadJson<HistoryEntry[]>(this.historyPath, []));
     this.siteZoom = sanitizeSiteZoom(
-      this.loadJson<Record<string, number>>(this.siteZoomPath, {})
+      this.loadJson<Record<string, number>>(this.siteZoomPath, {}),
+      this.settings.defaultZoomFactor
     );
     this.sessionSnapshot = this.settings.restoreSessionOnStartup
       ? sanitizeSessionSnapshot(this.loadJson<StoredSessionSnapshot>(this.sessionPath, EMPTY_SESSION))
@@ -587,15 +587,20 @@ export class LocalStateStore {
     return key ? (this.siteZoom[key] ?? null) : null;
   }
 
+  clearSiteZoom(url: string): void {
+    const key = siteZoomKey(url);
+    if (!key || !Object.hasOwn(this.siteZoom, key)) return;
+    delete this.siteZoom[key];
+    this.scheduleWrite(this.siteZoomPath, this.siteZoom);
+  }
+
   setSiteZoom(url: string, factor: number): void {
     const key = siteZoomKey(url);
     if (!key || !Number.isFinite(factor)) return;
     const next = Math.min(2.5, Math.max(0.5, Number(factor.toFixed(2))));
-    if (Math.abs(next - 1) < 0.01) {
-      if (Object.hasOwn(this.siteZoom, key)) {
-        delete this.siteZoom[key];
-        this.scheduleWrite(this.siteZoomPath, this.siteZoom);
-      }
+    const baseline = this.settings.defaultZoomFactor;
+    if (Math.abs(next - baseline) < 0.01) {
+      this.clearSiteZoom(url);
       return;
     }
     if (this.siteZoom[key] === next) return;
@@ -612,17 +617,41 @@ export class LocalStateStore {
   private migrateFavicons(items: EssentialItem[]): EssentialItem[] {
     if (!Array.isArray(items)) return [...DEFAULT_ESSENTIALS];
     let changed = false;
-    const migrated = items.map((item) => {
-      if (item.url.includes('laftel.net') && item.favicon.includes('laftel.net/favicon.ico')) {
+    const migrated: EssentialItem[] = [];
+    for (const item of items) {
+      if (
+        !item ||
+        typeof item !== 'object' ||
+        typeof item.id !== 'string' ||
+        typeof item.url !== 'string' ||
+        !isSafeNavigationUrl(item.url) ||
+        /^about:/i.test(item.url)
+      ) {
         changed = true;
-        return { ...item, favicon: 'https://icons.duckduckgo.com/ip3/laftel.net.ico' };
+        continue;
       }
-      if (item.url.includes('github.com') && item.favicon.includes('google.com/s2/favicons')) {
+      const title =
+        typeof item.title === 'string' && item.title.trim()
+          ? item.title.trim().slice(0, 200)
+          : item.url.slice(0, 200);
+      let favicon = sanitizeStoredFavicon(item.favicon);
+      if (item.url.includes('laftel.net') && favicon.includes('laftel.net/favicon.ico')) {
         changed = true;
-        return { ...item, favicon: 'https://github.githubassets.com/favicons/favicon-dark.svg' };
+        favicon = 'https://icons.duckduckgo.com/ip3/laftel.net.ico';
+      } else if (item.url.includes('github.com') && favicon.includes('google.com/s2/favicons')) {
+        changed = true;
+        favicon = 'https://github.githubassets.com/favicons/favicon-dark.svg';
       }
-      return item;
-    });
+      if (title !== item.title || favicon !== item.favicon) {
+        changed = true;
+      }
+      migrated.push({
+        id: item.id.slice(0, 64),
+        url: item.url.slice(0, 2048),
+        title,
+        favicon
+      });
+    }
     if (changed) {
       this.writeJsonSyncAtomic(this.essentialsPath, JSON.stringify(migrated, null, 2));
     }
@@ -633,7 +662,18 @@ export class LocalStateStore {
     try {
       if (!fs.existsSync(filePath)) return fallback;
       const raw = fs.readFileSync(filePath, 'utf8');
-      return JSON.parse(raw) as T;
+      try {
+        return JSON.parse(raw) as T;
+      } catch (parseErr) {
+        const corruptPath = `${filePath}.corrupt.${Date.now()}`;
+        try {
+          fs.renameSync(filePath, corruptPath);
+        } catch {
+          // Ignore rename failure if file cannot be moved
+        }
+        console.warn(`[LocalStateStore] Quarantined corrupt JSON ${filePath}:`, parseErr);
+        return fallback;
+      }
     } catch {
       return fallback;
     }
@@ -710,15 +750,53 @@ export class LocalStateStore {
     }
   }
 
+  private serializeSettingsPayload(): BrowserSettings & { uiMigrationVersion: number } {
+    return {
+      ...this.settings,
+      uiMigrationVersion: CURRENT_UI_MIGRATION_VERSION
+    };
+  }
+
   private loadSettings(): BrowserSettings {
     const hadExistingFile = fs.existsSync(this.settingsPath);
-    const loaded = this.loadJson<Partial<BrowserSettings>>(this.settingsPath, {});
+    const loaded = this.loadJson<Partial<BrowserSettings> & { uiMigrationVersion?: number }>(
+      this.settingsPath,
+      {}
+    );
     const sanitized = sanitizeSettings(loaded, DEFAULT_SETTINGS);
     if (hadExistingFile && loaded.onboardingCompleted === undefined) {
       sanitized.onboardingCompleted = true;
     }
-    if (sanitized.theme.material === 'blur' && sanitized.theme.glassOpacity === 0.44) {
-      sanitized.theme.material = 'acrylic';
+    if (
+      hadExistingFile &&
+      (!loaded.uiMigrationVersion ||
+        typeof loaded.uiMigrationVersion !== 'number' ||
+        loaded.uiMigrationVersion < CURRENT_UI_MIGRATION_VERSION)
+    ) {
+      sanitized.sidebarMode = 'expanded';
+      const rawTheme = (
+        loaded.theme && typeof loaded.theme === 'object' ? loaded.theme : undefined
+      ) as Partial<ThemeConfig> | undefined;
+      sanitized.theme = {
+        ...sanitized.theme,
+        material: sanitizeMaterial(rawTheme?.material, sanitized.theme.material),
+        scrollTopBarMode:
+          rawTheme?.scrollTopBarMode === 'always-pill'
+            ? 'dynamic-pill'
+            : sanitized.theme.scrollTopBarMode,
+        dockNewTabPosition: rawTheme?.dockNewTabPosition === 'bottom' ? 'bottom' : 'top'
+      };
+      this.writeJsonSyncAtomic(
+        this.settingsPath,
+        JSON.stringify(
+          {
+            ...sanitized,
+            uiMigrationVersion: CURRENT_UI_MIGRATION_VERSION
+          },
+          null,
+          2
+        )
+      );
     }
     return sanitized;
   }
@@ -732,36 +810,21 @@ export class LocalStateStore {
     const candidateTheme = (
       candidate.theme && typeof candidate.theme === 'object' ? candidate.theme : {}
     ) as Partial<ThemeConfig>;
-    const candidateBg = (
-      candidateTheme.background && typeof candidateTheme.background === 'object'
-        ? candidateTheme.background
-        : {}
-    ) as Partial<BackgroundConfig>;
-    const candidateMesh = (
-      candidateBg.mesh && typeof candidateBg.mesh === 'object' ? candidateBg.mesh : {}
-    ) as Partial<MeshBackgroundConfig>;
 
     const merged: BrowserSettings = {
       ...this.settings,
       ...candidate,
+      sidebarMode: 'expanded',
       theme: {
         ...this.settings.theme,
-        ...candidateTheme,
-        background: {
-          ...this.settings.theme.background,
-          ...candidateBg,
-          mesh: {
-            ...this.settings.theme.background.mesh,
-            ...candidateMesh
-          }
-        }
+        ...candidateTheme
       }
     };
     this.settings = sanitizeSettings(merged, this.settings);
     if (candidate.restoreSessionOnStartup === false) {
       this.saveSessionSnapshot(EMPTY_SESSION);
     }
-    this.scheduleWrite(this.settingsPath, this.settings);
+    this.scheduleWrite(this.settingsPath, this.serializeSettingsPayload());
     return this.settings;
   }
 
@@ -826,14 +889,21 @@ export class LocalStateStore {
 
   addBookmark(draft: BookmarkDraft): boolean {
     const url = typeof draft.url === 'string' ? draft.url.trim() : '';
-    if (!isSafeNavigationUrl(url) || this.bookmarks.some((bookmark) => bookmark.url === url)) {
+    if (
+      !isSafeNavigationUrl(url) ||
+      /^about:/i.test(url) ||
+      this.bookmarks.some((bookmark) => bookmark.url === url)
+    ) {
       return false;
     }
     this.bookmarks = [
       {
         id: `bm-${randomUUID().slice(0, 8)}`,
         url,
-        title: typeof draft.title === 'string' && draft.title.trim() ? draft.title.trim() : url,
+        title:
+          typeof draft.title === 'string' && draft.title.trim()
+            ? draft.title.trim().slice(0, 512)
+            : url,
         favicon: '',
         folderId: this.normalizeFolderId(draft.folderId),
         createdAt: Date.now()
@@ -847,13 +917,16 @@ export class LocalStateStore {
   updateBookmark(bookmarkId: string, draft: BookmarkDraft): boolean {
     const index = this.bookmarks.findIndex((bookmark) => bookmark.id === bookmarkId);
     const url = typeof draft.url === 'string' ? draft.url.trim() : '';
-    if (index < 0 || !isSafeNavigationUrl(url)) return false;
+    if (index < 0 || !isSafeNavigationUrl(url) || /^about:/i.test(url)) return false;
     if (this.bookmarks.some((bookmark, idx) => idx !== index && bookmark.url === url)) return false;
     const previous = this.bookmarks[index];
     this.bookmarks[index] = {
       ...previous,
       url,
-      title: typeof draft.title === 'string' && draft.title.trim() ? draft.title.trim() : url,
+      title:
+        typeof draft.title === 'string' && draft.title.trim()
+          ? draft.title.trim().slice(0, 512)
+          : url,
       folderId: this.normalizeFolderId(draft.folderId)
     };
     this.bookmarks = [...this.bookmarks];
@@ -932,8 +1005,8 @@ export class LocalStateStore {
       {
         id: `bm-${randomUUID().slice(0, 8)}`,
         url: entry.url,
-        title: entry.title.trim() || entry.url,
-        favicon: entry.favicon,
+        title: entry.title.trim().slice(0, 512) || entry.url,
+        favicon: sanitizeStoredFavicon(entry.favicon),
         folderId: null,
         createdAt: Date.now()
       },
@@ -1029,8 +1102,8 @@ export class LocalStateStore {
       {
         id: `hist-${randomUUID().slice(0, 8)}`,
         url: entry.url,
-        title: entry.title.trim() || entry.url,
-        favicon: entry.favicon,
+        title: entry.title.trim().slice(0, 512) || entry.url,
+        favicon: sanitizeStoredFavicon(entry.favicon),
         visitedAt: Date.now(),
         visitCount: 1
       },
@@ -1043,8 +1116,9 @@ export class LocalStateStore {
     const index = this.history.findIndex((historyItem) => historyItem.url === entry.url);
     if (index < 0) return;
     const previous = this.history[index];
-    const title = entry.title?.trim() || previous.title;
-    const favicon = entry.favicon || previous.favicon;
+    const title = entry.title?.trim().slice(0, 512) || previous.title;
+    const favicon =
+      entry.favicon !== undefined ? sanitizeStoredFavicon(entry.favicon) || previous.favicon : previous.favicon;
     if (title === previous.title && favicon === previous.favicon) return;
     this.history[index] = { ...previous, title, favicon };
     this.history = [...this.history];
@@ -1114,18 +1188,29 @@ export class LocalStateStore {
         this.updateSettings(parsed.settings as Partial<BrowserSettings>);
       }
       if (Array.isArray(parsed.essentials)) {
-        const cleanEss = parsed.essentials
-          .filter(
-            (e): e is EssentialItem =>
-              Boolean(
-                e &&
-                  typeof e === 'object' &&
-                  typeof (e as EssentialItem).id === 'string' &&
-                  typeof (e as EssentialItem).url === 'string' &&
-                  isSafeNavigationUrl((e as EssentialItem).url)
-              )
-          )
-          .slice(0, 16);
+        const cleanEss: EssentialItem[] = [];
+        for (const e of parsed.essentials) {
+          if (cleanEss.length >= 16) break;
+          if (!e || typeof e !== 'object') continue;
+          const item = e as Partial<EssentialItem>;
+          if (
+            typeof item.id !== 'string' ||
+            !item.id.trim() ||
+            typeof item.url !== 'string' ||
+            !isSafeNavigationUrl(item.url) ||
+            /^about:/i.test(item.url) ||
+            typeof item.title !== 'string' ||
+            typeof item.favicon !== 'string'
+          ) {
+            continue;
+          }
+          cleanEss.push({
+            id: item.id.trim().slice(0, 64),
+            url: item.url.trim().slice(0, 2048),
+            title: item.title.trim().slice(0, 200) || item.url.trim().slice(0, 200),
+            favicon: sanitizeStoredFavicon(item.favicon)
+          });
+        }
         if (cleanEss.length > 0) {
           this.setEssentials(cleanEss);
         }
@@ -1135,7 +1220,7 @@ export class LocalStateStore {
         this.scheduleWrite(this.transparentSitesPath, this.transparentSites);
       }
       if (parsed.siteZoom && typeof parsed.siteZoom === 'object') {
-        this.siteZoom = sanitizeSiteZoom(parsed.siteZoom);
+        this.siteZoom = sanitizeSiteZoom(parsed.siteZoom, this.settings.defaultZoomFactor);
         this.scheduleWrite(this.siteZoomPath, this.siteZoom);
       }
       if (Array.isArray(parsed.bookmarkFolders)) {

@@ -1,13 +1,22 @@
-import type { SearchEngine } from '@shared/types/settings';
+import type {
+  CommandDropdownDirection,
+  CommandSuggestionOrder,
+  SearchEngine
+} from '@shared/types/settings';
 import type {
   BackdropMaterial,
-  BackgroundLayerType,
   ColorScheme,
-  LightVariant,
-  MeshBackgroundConfig,
+  DockNewTabPosition,
+  ScrollTopBarMode,
   SidebarMode,
-  ThemeConfig
+  SidebarPosition,
+  UiDensity
 } from '@shared/types/theme';
+
+export interface AccentSwatch {
+  hex: string;
+  label: string;
+}
 
 export const COLOR_SCHEMES: { id: ColorScheme; label: string }[] = [
   { id: 'system', label: '시스템' },
@@ -15,41 +24,61 @@ export const COLOR_SCHEMES: { id: ColorScheme; label: string }[] = [
   { id: 'dark', label: '다크' }
 ];
 
-export const LIGHT_VARIANTS: { id: LightVariant; label: string }[] = [
-  { id: 'crystal', label: '크리스탈' },
-  { id: 'frost', label: '프로스트' }
-];
-
 export const MATERIALS: { id: BackdropMaterial; label: string }[] = [
-  { id: 'acrylic', label: 'Acrylic' },
+  { id: 'acrylic', label: 'Acrylic (가우시안)' },
   { id: 'mica', label: 'Mica' },
   { id: 'tabbed', label: 'Tabbed' },
-  { id: 'pure', label: '순수 투명' },
-  { id: 'blur', label: '블러' },
   { id: 'solid', label: '단색' }
 ];
 
-export const TINT_SWATCHES = ['#3b82f6', '#6366f1', '#0ea5e9', '#10b981', '#e11d48'];
-
-export const BACKGROUND_TYPES: { id: BackgroundLayerType; label: string }[] = [
-  { id: 'none', label: '없음' },
-  { id: 'mesh', label: '메시' },
-  { id: 'image', label: '이미지' },
-  { id: 'video', label: '비디오' },
-  { id: 'aurora', label: '오로라' }
+export const ACCENT_SWATCHES: AccentSwatch[] = [
+  { hex: '#0a84ff', label: 'Blue' },
+  { hex: '#5e5ce6', label: 'Indigo' },
+  { hex: '#64d2ff', label: 'Teal' },
+  { hex: '#30d158', label: 'Mint' },
+  { hex: '#ff375f', label: 'Pink' },
+  { hex: '#ff9f0a', label: 'Orange' },
+  { hex: '#8e8e93', label: 'Graphite' }
 ];
 
-export const MESH_PRESETS: { label: string; mesh: MeshBackgroundConfig }[] = [
-  { label: '안개', mesh: { color1: '#3b82f6', color2: '#6366f1', color3: '#0ea5e9', angle: 135 } },
-  { label: '심해', mesh: { color1: '#0f172a', color2: '#1d4ed8', color3: '#0891b2', angle: 150 } },
-  { label: '노을', mesh: { color1: '#be185d', color2: '#7c3aed', color3: '#ea580c', angle: 120 } },
-  { label: '모노', mesh: { color1: '#334155', color2: '#475569', color3: '#1e293b', angle: 140 } }
+export const SCROLL_TOPBAR_MODES: { id: ScrollTopBarMode; label: string }[] = [
+  { id: 'dynamic-pill', label: '다이나믹 핸들' },
+  { id: 'fixed', label: '항상 고정' }
+];
+
+export const COMMAND_DIRECTIONS: { id: CommandDropdownDirection; label: string }[] = [
+  { id: 'down', label: '아래로' },
+  { id: 'up', label: '위로' }
+];
+
+export const COMMAND_ORDERS: { id: CommandSuggestionOrder; label: string }[] = [
+  { id: 'autocomplete-first', label: '자동완성 위' },
+  { id: 'sites-first', label: '연동 사이트 위' }
+];
+
+export const DOCK_NEWTAB_POSITIONS: Array<{ id: DockNewTabPosition; label: string }> = [
+  { id: 'top', label: '상단' },
+  { id: 'bottom', label: '하단' }
 ];
 
 export const SIDEBAR_MODES: { id: SidebarMode; label: string }[] = [
-  { id: 'expanded', label: '펼침' },
-  { id: 'mini', label: '미니 레일' },
+  { id: 'expanded', label: '플로팅 독 표시' },
   { id: 'compact', label: '자동 숨김' }
+];
+
+export const SIDEBAR_POSITIONS: { id: SidebarPosition; label: string }[] = [
+  { id: 'left', label: '좌측' },
+  { id: 'right', label: '우측' }
+];
+
+export const UI_DENSITIES: { id: UiDensity; label: string }[] = [
+  { id: 'compact', label: '컴팩트' },
+  { id: 'comfortable', label: '여유' }
+];
+
+export const CLOCK_FORMATS: { id: '24h' | '12h'; label: string }[] = [
+  { id: '24h', label: '24시간' },
+  { id: '12h', label: '12시간' }
 ];
 
 export const SEARCH_ENGINES: { id: SearchEngine; label: string }[] = [
@@ -59,31 +88,46 @@ export const SEARCH_ENGINES: { id: SearchEngine; label: string }[] = [
   { id: 'custom', label: '직접 입력' }
 ];
 
-export function patchThemeBackground(
-  theme: ThemeConfig | undefined,
-  partial: Record<string, unknown>
-): void {
-  if (!theme) return;
-  void window.aphrodite.updateTheme({
-    background: {
-      ...theme.background,
-      ...partial
-    }
-  });
+const DEFAULT_ACCENT_HEX = '#0a84ff';
+const ACCENT_FG_DARK = '#08111f';
+const ACCENT_FG_LIGHT = '#ffffff';
+
+function normalizeHex(raw: string): string | null {
+  const trimmed = raw.trim();
+  const six = /^#?([0-9a-fA-F]{6})$/.exec(trimmed);
+  if (six) return `#${six[1].toLowerCase()}`;
+  const three = /^#?([0-9a-fA-F]{3})$/.exec(trimmed);
+  if (three) {
+    const [r, g, b] = three[1].toLowerCase();
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  return null;
 }
 
-export function patchThemeMesh(
-  theme: ThemeConfig | undefined,
-  partial: Partial<MeshBackgroundConfig>
-): void {
-  if (!theme) return;
-  void window.aphrodite.updateTheme({
-    background: {
-      ...theme.background,
-      mesh: {
-        ...theme.background.mesh,
-        ...partial
-      }
-    }
-  });
+function srgbToLinear(channel: number): number {
+  const s = channel / 255;
+  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+/**
+ * Computes crisp foreground ink (`#08111f` for bright accents like Teal/Mint/Orange,
+ * `#ffffff` for Apple Blue/Indigo/Pink/Graphite) using sRGB relative luminance.
+ */
+export function computeAccentForeground(hex: string): string {
+  const normalized = normalizeHex(hex);
+  if (!normalized) return ACCENT_FG_LIGHT;
+
+  const r = parseInt(normalized.slice(1, 3), 16);
+  const g = parseInt(normalized.slice(3, 5), 16);
+  const b = parseInt(normalized.slice(5, 7), 16);
+  const luminance =
+    0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+
+  return luminance > 0.32 ? ACCENT_FG_DARK : ACCENT_FG_LIGHT;
+}
+
+export function buildAccentCssVars(hex: string): string {
+  const normalized = normalizeHex(hex) ?? DEFAULT_ACCENT_HEX;
+  const fg = computeAccentForeground(normalized);
+  return `--user-accent: ${normalized}; --user-accent-fg: ${fg}`;
 }

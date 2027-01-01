@@ -9,6 +9,7 @@ interface CastLabsComponents {
 
 export class WidevineService {
   private static ready = false;
+  private static componentsInitPromise: Promise<void> | null = null;
 
   static isReady(): boolean {
     return this.ready;
@@ -18,38 +19,42 @@ export class WidevineService {
     return WINDOWS_CHROME_UA;
   }
 
+  /**
+   * Kick off Widevine CDM component readiness in the background so cold startup
+   * never blocks window creation. Invokes `onReady` once CDM becomes available.
+   */
+  static initializeComponentsAsync(onReady?: () => void): Promise<void> {
+    if (this.ready) {
+      return Promise.resolve();
+    }
+    if (this.componentsInitPromise) {
+      return this.componentsInitPromise;
+    }
+
+    const maybeComponents = (electron as unknown as { components?: CastLabsComponents }).components;
+    if (!maybeComponents?.whenReady) {
+      return Promise.resolve();
+    }
+
+    this.componentsInitPromise = maybeComponents
+      .whenReady()
+      .then(() => {
+        this.ready = true;
+        onReady?.();
+      })
+      .catch((err) => {
+        console.warn('[WidevineService] Widevine component initialization warning:', err);
+      });
+
+    return this.componentsInitPromise;
+  }
+
   static async initialize(
     permissionManager: SitePermissionManager,
     onReady?: () => void
   ): Promise<void> {
     this.configureSession(electron.session.defaultSession, permissionManager);
-
-    const maybeComponents = (electron as unknown as { components?: CastLabsComponents }).components;
-    if (!maybeComponents?.whenReady) {
-      return;
-    }
-
-    let timer: NodeJS.Timeout | null = null;
-    try {
-      await Promise.race([
-        maybeComponents.whenReady().then(() => {
-          this.ready = true;
-          // CDM setup can finish after the startup grace period. Refresh the
-          // settings snapshot then as well so its status never stays stale.
-          onReady?.();
-        }),
-        new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, 4000);
-        })
-      ]);
-    } catch (err) {
-      console.warn('[WidevineService] Widevine component initialization warning:', err);
-    } finally {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-    }
+    await this.initializeComponentsAsync(onReady);
   }
 
   /**

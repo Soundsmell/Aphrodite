@@ -360,24 +360,32 @@ export class WebDeviceBridge {
       rawDevices.set(cand.id, item);
     }
 
-    const ownerInstanceId = this.onOpenDevicePicker(targetWcId);
-    if (ownerInstanceId === null) {
-      resolveCallback(undefined);
-      return;
-    }
-
+    const requestId = randomUUID();
     this.pending = {
-      requestId: randomUUID(),
+      requestId,
       deviceType,
       origin,
       targetWcId,
-      ownerInstanceId,
+      ownerInstanceId: null,
       session: ses,
       isIncognito,
       candidates,
       rawDevices,
       resolveCallback
     };
+
+    const ownerInstanceId = this.onOpenDevicePicker(targetWcId);
+    if (ownerInstanceId === null) {
+      if (this.pending?.requestId === requestId) {
+        this.pending = null;
+      }
+      resolveCallback(undefined);
+      return;
+    }
+
+    if (this.pending?.requestId === requestId) {
+      this.pending.ownerInstanceId = ownerInstanceId;
+    }
     this.onStateChange();
   }
 

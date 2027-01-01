@@ -13,19 +13,34 @@
   let { value, label = '직접', active = false, compact = false, onchange }: Props = $props();
 
   let open = $state(false);
+  let placedAbove = $state(false);
   let triggerEl = $state<HTMLButtonElement | null>(null);
   let popoverEl = $state<HTMLDivElement | null>(null);
   let popX = $state(16);
   let popY = $state(16);
 
-  let hue = $state(217);
-  let sat = $state(0.76);
-  let val = $state(0.96);
-  let hexInput = $state('#3B82F6');
+  let hue = $state(210);
+  let sat = $state(0.96);
+  let val = $state(1);
+  let hexInput = $state('#0A84FF');
+  let isDragging = false;
+  let cleanupDrag: (() => void) | null = null;
+
+  const popOrigin = $derived(placedAbove ? 'bottom right' : 'top right');
+
+  function portalToHost(node: HTMLElement) {
+    const host = document.querySelector<HTMLElement>('[data-portal-root]') ?? document.body;
+    host.appendChild(node);
+    return {
+      destroy() {
+        if (node.parentNode) node.parentNode.removeChild(node);
+      }
+    };
+  }
 
   function hexToHsv(rawHex: string): [number, number, number] {
     const clean = /^#?([0-9a-fA-F]{6})$/.exec(rawHex.trim());
-    if (!clean) return [217, 0.76, 0.96];
+    if (!clean) return [210, 0.96, 1];
     const hex = clean[1];
     const r = parseInt(hex.slice(0, 2), 16) / 255;
     const g = parseInt(hex.slice(2, 4), 16) / 255;
@@ -65,11 +80,14 @@
   }
 
   $effect(() => {
+    hexInput = value.toUpperCase();
+    if (isDragging) return;
     const [h, s, v] = hexToHsv(value);
-    hue = h;
+    if (s > 0 && v > 0) {
+      hue = h;
+    }
     sat = s;
     val = v;
-    hexInput = value.toUpperCase();
   });
 
   $effect(() => {
@@ -83,16 +101,27 @@
 
     const handleKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
+        ev.preventDefault();
         ev.stopPropagation();
         open = false;
+        triggerEl?.focus();
       }
+    };
+
+    const handleScrollOrResize = () => {
+      open = false;
     };
 
     window.addEventListener('pointerdown', handlePointerDown, true);
     window.addEventListener('keydown', handleKeyDown, true);
+    window.addEventListener('scroll', handleScrollOrResize, true);
+    window.addEventListener('resize', handleScrollOrResize);
     return () => {
+      cleanupDrag?.();
       window.removeEventListener('pointerdown', handlePointerDown, true);
       window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('scroll', handleScrollOrResize, true);
+      window.removeEventListener('resize', handleScrollOrResize);
     };
   });
 
@@ -103,13 +132,12 @@
     }
     if (triggerEl) {
       const rect = triggerEl.getBoundingClientRect();
-      const popW = 220;
-      const popH = 204;
+      const popW = 216;
+      const popH = 198;
       popX = Math.max(10, Math.min(window.innerWidth - popW - 10, rect.right - popW));
-      popY =
-        rect.bottom + popH + 10 <= window.innerHeight
-          ? rect.bottom + 6
-          : Math.max(10, rect.top - popH - 6);
+      const fitsBelow = rect.bottom + popH + 10 <= window.innerHeight;
+      placedAbove = !fitsBelow;
+      popY = fitsBelow ? rect.bottom + 6 : Math.max(10, rect.top - popH - 6);
     }
     open = true;
     await tick();
@@ -127,16 +155,21 @@
   }
 
   function handleSvDown(e: PointerEvent): void {
+    cleanupDrag?.();
+    isDragging = true;
     const el = e.currentTarget as HTMLElement;
     el.setPointerCapture(e.pointerId);
     updateFromSvPointer(e, el);
 
     const onMove = (ev: PointerEvent) => updateFromSvPointer(ev, el);
     const onUp = () => {
+      isDragging = false;
       el.removeEventListener('pointermove', onMove);
       el.removeEventListener('pointerup', onUp);
       el.removeEventListener('pointercancel', onUp);
+      if (cleanupDrag === onUp) cleanupDrag = null;
     };
+    cleanupDrag = onUp;
     el.addEventListener('pointermove', onMove);
     el.addEventListener('pointerup', onUp);
     el.addEventListener('pointercancel', onUp);
@@ -152,16 +185,21 @@
   }
 
   function handleHueDown(e: PointerEvent): void {
+    cleanupDrag?.();
+    isDragging = true;
     const el = e.currentTarget as HTMLElement;
     el.setPointerCapture(e.pointerId);
     updateFromHuePointer(e, el);
 
     const onMove = (ev: PointerEvent) => updateFromHuePointer(ev, el);
     const onUp = () => {
+      isDragging = false;
       el.removeEventListener('pointermove', onMove);
       el.removeEventListener('pointerup', onUp);
       el.removeEventListener('pointercancel', onUp);
+      if (cleanupDrag === onUp) cleanupDrag = null;
     };
+    cleanupDrag = onUp;
     el.addEventListener('pointermove', onMove);
     el.addEventListener('pointerup', onUp);
     el.addEventListener('pointercancel', onUp);
@@ -209,6 +247,8 @@
   class="color-trigger"
   class:compact
   class:active={active || open}
+  aria-expanded={open}
+  aria-haspopup="dialog"
   onclick={toggleOpen}
 >
   <span class="color-dot" style={`background: ${value};`}></span>
@@ -220,13 +260,15 @@
 {#if open}
   <div
     bind:this={popoverEl}
+    use:portalToHost
     class="glass-color-popover"
     style={`left: ${popX}px; top: ${popY}px;`}
-    in:popoverIn
-    out:popoverOut
+    in:popoverIn={{ origin: popOrigin }}
+    out:popoverOut={{ origin: popOrigin }}
     role="dialog"
     tabindex="-1"
     aria-label="색상 선택"
+    onpointerdown={(e) => e.stopPropagation()}
     onclick={(e) => e.stopPropagation()}
     onkeydown={(e) => e.stopPropagation()}
   >
@@ -265,9 +307,10 @@
       <span class="hex-preview" style={`background: ${value};`}></span>
       <input
         type="text"
-        class="hex-input"
+        class="hex-input tabular-nums"
         maxlength="7"
         spellcheck="false"
+        aria-label="HEX 색상 코드"
         value={hexInput}
         oninput={(e) => handleHexInput((e.currentTarget as HTMLInputElement).value)}
       />
@@ -277,67 +320,81 @@
 
 <style>
   .color-trigger {
-    height: 30px;
-    padding: 0 11px 0 8px;
-    border-radius: 8px;
-    border: none;
-    background: var(--chip-bg);
+    height: var(--control-h, 28px);
+    padding: 0 11px 0 7px;
+    border-radius: var(--radius-control, 9px);
+    border: 1px solid var(--control-border);
+    background: var(--control-bg);
     color: var(--ink-2);
     font-size: 12px;
     font-weight: 500;
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     cursor: pointer;
+    outline: none;
     transition:
-      background 120ms ease,
-      color 120ms ease,
-      transform 220ms var(--ease-spring);
+      background 120ms var(--ease-apple),
+      border-color 120ms var(--ease-apple),
+      color 120ms var(--ease-apple),
+      box-shadow 140ms var(--ease-apple),
+      transform 160ms var(--ease-spring);
   }
 
   .color-trigger.compact {
-    height: 26px;
-    padding: 0 9px 0 7px;
+    height: 24px;
+    padding: 0 8px 0 6px;
     border-radius: 7px;
     font-size: 11px;
-    gap: 6px;
+    gap: 5px;
   }
 
   .color-trigger:hover {
     color: var(--ink-1);
-    background: var(--tile-hover);
+    background: var(--control-hover);
   }
 
   .color-trigger.active {
-    background: var(--chip-active);
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
     color: var(--ink-1);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
   }
 
   .color-trigger:active {
-    transform: scale(0.95);
-    transition: transform 55ms var(--ease-press);
+    background: var(--control-active);
+    transform: scale(0.96);
+    transition: transform 60ms var(--ease-press);
+  }
+
+  .color-trigger:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2.5px var(--accent-ring);
   }
 
   .color-dot {
-    width: 14px;
-    height: 14px;
+    width: 13px;
+    height: 13px;
     border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.45);
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
     flex-shrink: 0;
+  }
+
+  .color-trigger.compact .color-dot {
+    width: 11px;
+    height: 11px;
   }
 
   .glass-color-popover {
     position: fixed;
     z-index: 900;
     width: 220px;
-    padding: 10px;
+    padding: 12px;
     border-radius: 14px;
-    background: var(--modal-bg);
-    backdrop-filter: blur(28px) saturate(140%);
-    border: 1px solid var(--modal-border);
-    box-shadow: var(--modal-shadow);
+    background: var(--modal-canvas-bg);
+    backdrop-filter: var(--sheet-blur);
+    border: 1px solid var(--control-border);
+    box-shadow: var(--sheet-shadow);
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -347,11 +404,11 @@
   .sv-pad {
     position: relative;
     width: 100%;
-    height: 120px;
-    border-radius: 9px;
+    height: 118px;
+    border-radius: 10px;
     cursor: crosshair;
     touch-action: none;
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+    box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
   }
 
   .sv-thumb {
@@ -360,7 +417,9 @@
     height: 13px;
     border-radius: 999px;
     border: 2px solid #ffffff;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+    box-shadow:
+      0 1px 4px rgba(0, 0, 0, 0.4),
+      0 0 0 0.5px rgba(0, 0, 0, 0.22);
     transform: translate(-50%, -50%);
     pointer-events: none;
   }
@@ -380,6 +439,7 @@
       #ff00ff 83%,
       #ff0000 100%
     );
+    box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.12);
     cursor: ew-resize;
     touch-action: none;
   }
@@ -391,7 +451,9 @@
     height: 13px;
     border-radius: 999px;
     border: 2px solid #ffffff;
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+    box-shadow:
+      0 1px 4px rgba(0, 0, 0, 0.4),
+      0 0 0 0.5px rgba(0, 0, 0, 0.22);
     transform: translate(-50%, -50%);
     pointer-events: none;
   }
@@ -403,27 +465,39 @@
   }
 
   .hex-preview {
-    width: 24px;
-    height: 24px;
-    border-radius: 7px;
-    border: 1px solid rgba(255, 255, 255, 0.2);
+    width: 26px;
+    height: 26px;
+    border-radius: 8px;
+    border: 0.5px solid var(--border-hairline);
     flex-shrink: 0;
   }
 
   .hex-input {
     flex: 1;
+    min-width: 0;
     height: 26px;
-    padding: 0 8px;
-    border-radius: 7px;
-    border: 1px solid var(--stage-border);
-    background: var(--chip-bg);
+    padding: 0 9px;
+    border-radius: 8px;
+    border: 1px solid var(--control-border);
+    background: var(--control-bg);
     color: var(--ink-1);
-    font-size: 12px;
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 11.5px;
+    font-family: var(--font-mono);
+    letter-spacing: 0.02em;
     outline: none;
+    transition:
+      background 120ms var(--ease-apple),
+      border-color 120ms var(--ease-apple),
+      box-shadow 140ms var(--ease-apple);
+  }
+
+  .hex-input:hover {
+    background: var(--control-hover);
   }
 
   .hex-input:focus {
-    border-color: var(--accent);
+    background: var(--control-hover);
+    border-color: var(--accent-border);
+    box-shadow: 0 0 0 2.5px var(--accent-ring);
   }
 </style>

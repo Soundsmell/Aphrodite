@@ -79,9 +79,48 @@ function cacheFaviconResult(key: string, value: string | null): string | null {
   return value;
 }
 
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    host === 'localhost' ||
+    host === '::1' ||
+    host === '0.0.0.0' ||
+    host.endsWith('.local') ||
+    host.endsWith('.localhost')
+  ) {
+    return true;
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (
+      a === 127 ||
+      a === 10 ||
+      a === 0 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    ) {
+      return true;
+    }
+  }
+  if (
+    /^(fe80:|fc[0-9a-f]{2}:|fd[0-9a-f]{2}:|::ffff:127\.|::ffff:10\.|::ffff:192\.168\.|::ffff:169\.254\.)/i.test(
+      host
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 async function fetchAndCacheFaviconDataUrl(rawUrl: string): Promise<string | null> {
   try {
     const response = await net.fetch(rawUrl, {
+      credentials: 'omit',
+      redirect: 'error',
       signal: AbortSignal.timeout(2500)
     });
     if (!response.ok) {
@@ -91,7 +130,7 @@ async function fetchAndCacheFaviconDataUrl(rawUrl: string): Promise<string | nul
 
     const rawContentType = response.headers.get('content-type') ?? '';
     const mime = rawContentType.split(';')[0]?.trim().toLowerCase() ?? '';
-    if (!mime.startsWith('image/')) {
+    if (!mime.startsWith('image/') || mime === 'image/svg+xml') {
       await cancelResponseBody(response);
       return cacheFaviconResult(rawUrl, null);
     }
@@ -129,6 +168,17 @@ async function fetchAndCacheFaviconDataUrl(rawUrl: string): Promise<string | nul
 
 export async function fetchSafeFaviconDataUrl(rawUrl: string): Promise<string | null> {
   if (!rawUrl || !isSafeNavigationUrl(rawUrl) || /^about:/i.test(rawUrl)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      isPrivateOrLocalHost(parsed.hostname)
+    ) {
+      return null;
+    }
+  } catch {
     return null;
   }
   if (faviconCache.has(rawUrl)) return faviconCache.get(rawUrl) ?? null;

@@ -20,6 +20,7 @@
   let copiedKeys = $state<Record<string, boolean>>({});
   const passwordRevealTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const copyFeedbackTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  let revealSessionId = 0;
 
   const sites = $derived.by<CredentialSite[]>(() => {
     const grouped = new Map<string, PasswordCredentialMeta[]>();
@@ -58,6 +59,7 @@
   }
 
   function clearRevealedPasswords(): void {
+    revealSessionId += 1;
     for (const timer of passwordRevealTimers.values()) clearTimeout(timer);
     passwordRevealTimers.clear();
     revealedPasswords = {};
@@ -102,19 +104,25 @@
       return;
     }
 
+    const sessionId = revealSessionId;
     revealingId = credentialId;
     try {
       const password = await window.aphrodite.revealSavedCredential(credentialId);
+      if (sessionId !== revealSessionId) return;
       if (!password) {
         passwordMessage = '이 Windows 계정으로 비밀번호를 복호화하지 못했습니다.';
         return;
       }
       await navigator.clipboard.writeText(password);
+      if (sessionId !== revealSessionId) return;
       markCopied(`pw:${credentialId}`);
     } catch {
+      if (sessionId !== revealSessionId) return;
       passwordMessage = '비밀번호를 불러오지 못했습니다. 다시 시도해 주세요.';
     } finally {
-      revealingId = null;
+      if (revealingId === credentialId) {
+        revealingId = null;
+      }
     }
   }
 
@@ -137,10 +145,12 @@
     }
     if (revealingId) return;
 
+    const sessionId = revealSessionId;
     passwordMessage = '';
     revealingId = credentialId;
     try {
       const password = await window.aphrodite.revealSavedCredential(credentialId);
+      if (sessionId !== revealSessionId) return;
       if (!password) {
         passwordMessage = '이 Windows 계정으로 비밀번호를 복호화하지 못했습니다.';
         return;
@@ -149,9 +159,12 @@
       const timer = setTimeout(() => hidePassword(credentialId), 30_000);
       passwordRevealTimers.set(credentialId, timer);
     } catch {
+      if (sessionId !== revealSessionId) return;
       passwordMessage = '비밀번호를 불러오지 못했습니다. 다시 시도해 주세요.';
     } finally {
-      revealingId = null;
+      if (revealingId === credentialId) {
+        revealingId = null;
+      }
     }
   }
 
@@ -172,15 +185,16 @@
 </script>
 
 <div class="password-settings sp-stack">
-  <section class="sp-card">
+  <div class="sp-section-title">자동 저장</div>
+  <section class="sp-group">
     <div class="sp-row">
       <div class="sp-copy">
         <div class="sp-title">로그인 시 비밀번호 저장 제안</div>
-        <div class="sp-desc">저장한 비밀번호는 암호화되어 이 기기에만 보관됩니다.</div>
+        <div class="sp-desc">저장한 비밀번호는 Windows DPAPI로 암호화되어 이 기기에만 보관됩니다.</div>
       </div>
       <button
-        class="password-switch"
-        class:on={snapshot.settings.passwordSavePromptEnabled}
+        type="button"
+        class="sp-switch"
         role="switch"
         aria-checked={snapshot.settings.passwordSavePromptEnabled}
         aria-label="비밀번호 저장 제안 전환"
@@ -188,45 +202,48 @@
           window.aphrodite.updateSettings({
             passwordSavePromptEnabled: !snapshot.settings.passwordSavePromptEnabled
           })}
-      >
-        <span class="password-switch-thumb"></span>
-      </button>
+      ></button>
     </div>
   </section>
 
   {#if selectedSite}
-    <section class="sp-card site-detail" aria-label={`${selectedSite.domain}에 저장된 계정`}>
-      <button class="back-button" onclick={showSiteList}>
-        <ChevronLeft size={15} strokeWidth={1.8} />
-        저장된 사이트
-      </button>
+    <div class="sp-section-title">저장된 계정</div>
+    <section class="sp-group site-detail" aria-label={`${selectedSite.domain}에 저장된 계정`}>
+      <div class="detail-top-bar">
+        <button type="button" class="back-button" onclick={showSiteList}>
+          <ChevronLeft size={14} strokeWidth={1.85} />
+          저장된 사이트
+        </button>
+        <span class="sp-badge neutral tabular-nums">계정 {selectedSite.credentials.length}개</span>
+      </div>
 
       <div class="site-detail-heading">
         <span class="site-icon large">
-          <FaviconBadge url={selectedSite.origin} title={selectedSite.domain} size={20} />
+          <FaviconBadge url={selectedSite.origin} title={selectedSite.domain} size={18} />
         </span>
         <div class="sp-copy">
           <div class="site-detail-title">{selectedSite.domain}</div>
           <div class="sp-desc">{selectedSite.origin}</div>
         </div>
-        <span class="account-count">계정 {selectedSite.credentials.length}개</span>
       </div>
 
-      <div class="sp-divider"></div>
-      {#if passwordMessage}<div class="password-message" role="alert">{passwordMessage}</div>{/if}
+      {#if passwordMessage}
+        <div class="password-message" role="alert">{passwordMessage}</div>
+      {/if}
 
       <div class="account-list">
         {#each selectedSite.credentials as credential, index (credential.id)}
           <article class="account-card">
-            <div class="account-card-heading">
+            <div class="account-card-heading tabular-nums">
               <span>계정 {index + 1}</span>
               <button
-                class="sp-icon-btn delete-button"
+                type="button"
+                class="sp-icon-btn danger delete-button"
                 title="이 계정 삭제"
                 aria-label={`${credential.username} 계정 삭제`}
                 onclick={() => deleteCredential(credential.id)}
               >
-                <Trash2 size={14} strokeWidth={1.7} />
+                <Trash2 size={13} strokeWidth={1.75} />
               </button>
             </div>
 
@@ -235,19 +252,21 @@
               <div class="password-value-row">
                 <div class="field-value username-value">{credential.username}</div>
                 <button
+                  type="button"
                   class="sp-icon-btn copy-button"
                   title={copiedKeys[`user:${credential.id}`] ? '복사됨' : '아이디 복사'}
                   aria-label={`${credential.username} 아이디 복사`}
                   onclick={() => copyUsername(credential)}
                 >
                   {#if copiedKeys[`user:${credential.id}`]}
-                    <Check size={13} strokeWidth={1.8} />
+                    <Check size={13} strokeWidth={2} />
                   {:else}
-                    <Copy size={13} strokeWidth={1.7} />
+                    <Copy size={13} strokeWidth={1.75} />
                   {/if}
                 </button>
               </div>
             </div>
+
             <div class="credential-field">
               <span class="field-label">비밀번호</span>
               <div class="password-value-row">
@@ -255,6 +274,7 @@
                   {revealedPasswords[credential.id] ?? '••••••••••••'}
                 </code>
                 <button
+                  type="button"
                   class="sp-icon-btn copy-button"
                   disabled={revealingId !== null && revealingId !== credential.id}
                   title={copiedKeys[`pw:${credential.id}`] ? '복사됨' : '비밀번호 복사'}
@@ -262,22 +282,23 @@
                   onclick={() => copyPassword(credential.id)}
                 >
                   {#if copiedKeys[`pw:${credential.id}`]}
-                    <Check size={13} strokeWidth={1.8} />
+                    <Check size={13} strokeWidth={2} />
                   {:else}
-                    <Copy size={13} strokeWidth={1.7} />
+                    <Copy size={13} strokeWidth={1.75} />
                   {/if}
                 </button>
                 <button
+                  type="button"
                   class="sp-btn reveal-button"
                   disabled={revealingId !== null && revealingId !== credential.id}
                   title={revealedPasswords[credential.id] ? '비밀번호 숨기기' : '비밀번호를 30초 동안 표시'}
                   onclick={() => togglePasswordVisibility(credential.id)}
                 >
                   {#if revealedPasswords[credential.id]}
-                    <EyeOff size={14} strokeWidth={1.7} />
+                    <EyeOff size={13} strokeWidth={1.75} />
                     숨기기
                   {:else}
-                    <Eye size={14} strokeWidth={1.7} />
+                    <Eye size={13} strokeWidth={1.75} />
                     {revealingId === credential.id ? '확인 중' : '표시'}
                   {/if}
                 </button>
@@ -287,36 +308,46 @@
         {/each}
       </div>
 
-      <div class="sp-desc security-note">
+      <div class="security-note">
         표시한 비밀번호는 30초 후 자동으로 숨겨집니다. 사이트 목록으로 돌아가거나 창이 포커스를 잃어도 즉시 숨겨집니다.
       </div>
     </section>
   {:else}
-    <section class="sp-card" aria-label="저장된 사이트 목록">
+    <div class="sp-section-title">저장된 로그인</div>
+    <section class="sp-group" aria-label="저장된 사이트 목록">
       <div class="sp-row">
         <div class="sp-copy">
           <div class="sp-title">저장된 사이트</div>
           <div class="sp-desc">사이트를 선택하면 그곳에 저장한 아이디와 비밀번호를 확인할 수 있습니다.</div>
         </div>
         {#if snapshot.savedCredentials.length > 0}
-          <span class="account-count">계정 {snapshot.savedCredentials.length}개</span>
+          <span class="sp-badge neutral tabular-nums">계정 {snapshot.savedCredentials.length}개</span>
         {/if}
       </div>
 
       {#if sites.length === 0}
-        <div class="sp-empty">저장된 로그인이 없습니다. 사이트에서 로그인한 후 비밀번호를 저장해 보세요.</div>
+        <div class="group-empty">
+          저장된 로그인이 없습니다. 사이트에서 로그인한 후 비밀번호를 저장해 보세요.
+        </div>
       {:else}
         <div class="site-list">
           {#each sites as site (site.origin)}
-            <button class="site-row" onclick={() => openSite(site.origin)} aria-label={`${site.domain} 계정 ${site.credentials.length}개 보기`}>
+            <button
+              type="button"
+              class="site-row"
+              onclick={() => openSite(site.origin)}
+              aria-label={`${site.domain} 계정 ${site.credentials.length}개 보기`}
+            >
               <span class="site-icon">
-                <FaviconBadge url={site.origin} title={site.domain} size={18} />
+                <FaviconBadge url={site.origin} title={site.domain} size={16} />
               </span>
               <span class="site-row-copy">
                 <span class="site-name">{site.domain}</span>
-                <span class="sp-desc">저장된 계정 {site.credentials.length}개</span>
+                <span class="sp-desc tabular-nums">저장된 계정 {site.credentials.length}개</span>
               </span>
-              <ChevronRight size={16} strokeWidth={1.6} />
+              <span class="site-chevron" aria-hidden="true">
+                <ChevronRight size={15} strokeWidth={1.7} />
+              </span>
             </button>
           {/each}
         </div>
@@ -326,93 +357,60 @@
 </div>
 
 <style>
-  .password-switch {
-    width: 38px;
-    height: 22px;
-    padding: 3px;
-    flex-shrink: 0;
-    border: none;
-    border-radius: 999px;
-    background: var(--chip-bg);
-    display: flex;
-    align-items: center;
-    cursor: pointer;
-    transition: background 160ms ease;
-  }
-
-  .password-switch.on {
-    background: var(--accent);
-  }
-
-  .password-switch-thumb {
-    width: 16px;
-    height: 16px;
-    border-radius: 50%;
-    background: var(--accent-fg);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
-    transition: transform 240ms var(--ease-spring);
-  }
-
-  .password-switch.on .password-switch-thumb {
-    transform: translateX(16px);
-  }
-
-  .account-count {
-    flex-shrink: 0;
-    color: var(--ink-2);
-    font-size: 12px;
-    white-space: nowrap;
-  }
-
-  .site-list,
-  .account-list {
+  .site-list {
     display: flex;
     flex-direction: column;
-    gap: 7px;
   }
 
   .site-row {
     width: 100%;
     min-width: 0;
-    padding: 11px 12px;
-    border: 1px solid transparent;
-    border-radius: 11px;
-    background: var(--chip-bg);
+    padding: var(--setting-row-py, 10px) 14px;
+    border: none;
+    background: transparent;
     color: var(--ink-2);
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 11px;
     text-align: left;
     cursor: pointer;
-    transition: background 140ms ease, border-color 140ms ease, transform 180ms var(--ease-press);
+    outline: none;
+    transition:
+      background 110ms var(--ease-apple),
+      color 110ms var(--ease-apple),
+      box-shadow 130ms var(--ease-apple);
+  }
+
+  .site-row + .site-row {
+    border-top: 1px solid var(--row-divider);
   }
 
   .site-row:hover {
-    border-color: var(--stage-border);
-    background: var(--row-hover);
+    background: var(--fill-2);
     color: var(--ink-1);
   }
 
-  .site-row:active {
-    transform: scale(0.99);
+  .site-row:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 1.5px var(--accent-ring);
   }
 
   .site-icon {
-    width: 36px;
-    height: 36px;
-    flex: 0 0 36px;
-    border-radius: 10px;
-    background: var(--capsule-bg);
-    box-shadow: inset 0 0 0 1px var(--stage-border);
+    width: 30px;
+    height: 30px;
+    flex: 0 0 30px;
+    border-radius: 8px;
+    background: var(--control-bg);
+    border: 1px solid var(--control-border);
     display: grid;
     place-items: center;
   }
 
   .site-icon.large {
-    width: 42px;
-    height: 42px;
-    flex-basis: 42px;
-    border-radius: 12px;
+    width: 34px;
+    height: 34px;
+    flex-basis: 34px;
+    border-radius: 9px;
   }
 
   .site-row-copy {
@@ -420,92 +418,130 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 1px;
+  }
+
+  .site-chevron {
+    color: var(--ink-3);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    transition:
+      transform 130ms var(--ease-apple),
+      color 110ms var(--ease-apple);
+  }
+
+  .site-row:hover .site-chevron {
+    color: var(--ink-1);
+    transform: translateX(2px);
   }
 
   .site-name,
   .site-detail-title {
     overflow: hidden;
     color: var(--ink-1);
-    font-size: 13.5px;
+    font-size: 13px;
     font-weight: 550;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .site-detail-heading {
-    min-width: 0;
+  .detail-top-bar {
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--row-divider);
     display: flex;
     align-items: center;
-    gap: 12px;
+    justify-content: space-between;
+    gap: 10px;
   }
 
   .back-button {
-    align-self: flex-start;
-    margin: -3px 0 1px -7px;
-    padding: 4px 7px;
-    border: none;
-    border-radius: 7px;
+    padding: 4px 9px 4px 5px;
+    border: 1px solid transparent;
+    border-radius: 8px;
     background: transparent;
     color: var(--ink-2);
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 3px;
+    gap: 4px;
     font-size: 12px;
+    font-weight: 500;
     cursor: pointer;
+    outline: none;
+    transition:
+      background 110ms var(--ease-apple),
+      border-color 110ms var(--ease-apple),
+      color 110ms var(--ease-apple),
+      box-shadow 130ms var(--ease-apple);
   }
 
   .back-button:hover {
-    background: var(--row-hover);
+    background: var(--control-bg);
+    border-color: var(--control-border);
     color: var(--ink-1);
+  }
+
+  .back-button:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--accent-ring);
+  }
+
+  .site-detail-heading {
+    min-width: 0;
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+
+  .account-list {
+    padding: 0 14px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
   }
 
   .account-card {
     overflow: hidden;
-    border: 1px solid var(--stage-border);
-    border-radius: 11px;
-    background: var(--chip-bg);
+    border: 1px solid var(--row-divider);
+    border-radius: 10px;
+    background: var(--modal-sidebar-bg);
   }
 
   .account-card-heading {
-    min-height: 34px;
-    padding: 3px 8px 3px 13px;
-    border-bottom: 1px solid var(--stage-border);
+    min-height: 32px;
+    padding: 3px 6px 3px 12px;
+    border-bottom: 1px solid var(--row-divider);
     color: var(--ink-2);
     display: flex;
     align-items: center;
     justify-content: space-between;
     font-size: 11px;
-    font-weight: 500;
-  }
-
-  .delete-button:hover:not(:disabled) {
-    background: rgba(220, 38, 38, 0.14);
-    color: #ef7474;
+    font-weight: 600;
   }
 
   .credential-field {
-    padding: 11px 13px;
+    padding: 8px 12px;
     display: grid;
-    grid-template-columns: 72px minmax(0, 1fr);
+    grid-template-columns: 68px minmax(0, 1fr);
     align-items: center;
     gap: 12px;
   }
 
   .credential-field + .credential-field {
-    border-top: 1px solid var(--stage-border);
+    border-top: 1px solid var(--row-divider);
   }
 
   .field-label {
     color: var(--ink-2);
-    font-size: 12px;
+    font-size: 11.5px;
   }
 
   .field-value {
     min-width: 0;
     overflow: hidden;
     color: var(--ink-1);
-    font-size: 13px;
+    font-size: 12.5px;
     text-overflow: ellipsis;
     white-space: nowrap;
     user-select: text;
@@ -524,13 +560,13 @@
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
   }
 
   .saved-password {
     flex: 1;
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-    font-size: 12.5px;
+    font-family: var(--font-mono);
+    font-size: 12px;
   }
 
   .saved-password.masked {
@@ -540,28 +576,35 @@
 
   .reveal-button {
     flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
   }
 
   .password-message {
-    color: #ef7474;
-    font-size: 12px;
+    padding: 8px 14px;
+    border-top: 1px solid var(--danger-border);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 11.5px;
   }
 
   .security-note {
-    line-height: 1.55;
+    padding: 9px 14px;
+    border-top: 1px solid var(--row-divider);
+    color: var(--ink-2);
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+
+  .group-empty {
+    padding: 18px 14px;
+    color: var(--ink-3);
+    font-size: 12px;
+    text-align: center;
   }
 
   @media (max-width: 620px) {
     .credential-field {
       grid-template-columns: 1fr;
       gap: 6px;
-    }
-
-    .site-detail-heading .account-count {
-      display: none;
     }
   }
 </style>

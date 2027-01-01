@@ -1,6 +1,5 @@
 import fs from 'node:fs';
-import { basename } from 'node:path';
-import { app, dialog, ipcMain, Menu, type IpcMainInvokeEvent } from 'electron';
+import { app, dialog, ipcMain, Menu, net, type IpcMainInvokeEvent } from 'electron';
 import { IPC_CHANNELS } from '@shared/ipc/channels';
 import type {
   BookmarkDraft,
@@ -10,7 +9,7 @@ import type {
   SnapshotAudience
 } from '@shared/types/settings';
 import type { EssentialItem } from '@shared/types/tab';
-import type { SidebarMode, ThemeConfig } from '@shared/types/theme';
+import type { ThemeConfig } from '@shared/types/theme';
 import {
   isInternalSettingsUrl,
   isSafeNavigationUrl,
@@ -23,6 +22,8 @@ const VALID_OPEN_OVERLAY_MODES = new Set<Exclude<OverlayMode, 'none'>>([
   'command-new',
   'command-edit',
   'hover-sidebar',
+  'floating-topbar',
+  'settings-modal',
   'quick-settings',
   'theme-studio',
   'device-picker',
@@ -31,7 +32,6 @@ const VALID_OPEN_OVERLAY_MODES = new Set<Exclude<OverlayMode, 'none'>>([
   'autofill-picker'
 ]);
 
-const VALID_SIDEBAR_MODES = new Set<SidebarMode>(['expanded', 'mini', 'compact']);
 const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
 
 function resolveTrustedInstance(
@@ -47,9 +47,13 @@ function resolveTrustedInstance(
     const overlayId = !inst.viewCoordinator.overlayView.webContents.isDestroyed()
       ? inst.viewCoordinator.overlayView.webContents.id
       : -1;
+    const dockId = !inst.viewCoordinator.dockView.webContents.isDestroyed()
+      ? inst.viewCoordinator.dockView.webContents.id
+      : -1;
     if (
       senderId === shellId ||
       senderId === overlayId ||
+      senderId === dockId ||
       inst.tabManager.isInternalSettingsWebContents(senderId)
     ) {
       return inst;
@@ -63,6 +67,7 @@ function resolveSnapshotAudience(
   event: IpcMainInvokeEvent
 ): SnapshotAudience {
   if (event.sender.id === inst.windowManager.win.webContents.id) return 'shell';
+  if (event.sender.id === inst.viewCoordinator.dockView.webContents.id) return 'dock';
   if (event.sender.id === inst.viewCoordinator.overlayView.webContents.id) return 'overlay';
   return 'full';
 }
@@ -72,17 +77,43 @@ function assertInternalSettingsSender(
   event: IpcMainInvokeEvent,
   channel: string
 ): void {
-  if (!inst.tabManager.isInternalSettingsWebContents(event.sender.id)) {
+  const overlayWcId = !inst.viewCoordinator.overlayView.webContents.isDestroyed()
+    ? inst.viewCoordinator.overlayView.webContents.id
+    : -1;
+  if (
+    event.sender.id !== overlayWcId &&
+    !inst.tabManager.isInternalSettingsWebContents(event.sender.id)
+  ) {
     throw new Error(`Channel ${channel} is restricted to internal settings`);
   }
 }
 
 export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
+  const registeredHandleChannels: string[] = [];
+  const registeredListeners: Array<[string, (event: Electron.IpcMainEvent, ...args: unknown[]) => void]> = [];
+
+  const registerHandle = (
+    channel: string,
+    handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown
+  ) => {
+    registeredHandleChannels.push(channel);
+    ipcMain.handle(channel, handler);
+  };
+
+  const registerOn = <Args extends unknown[]>(
+    channel: string,
+    listener: (event: Electron.IpcMainEvent, ...args: Args) => void
+  ) => {
+    const wrapped = listener as (event: Electron.IpcMainEvent, ...args: unknown[]) => void;
+    registeredListeners.push([channel, wrapped]);
+    ipcMain.on(channel, wrapped);
+  };
+
   const handleTrusted = <A extends unknown[], R>(
     channel: string,
     handler: (inst: BrowserInstance, event: IpcMainInvokeEvent, ...args: A) => R
   ) => {
-    ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
+    registerHandle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       const inst = resolveTrustedInstance(ctx, event);
       if (!inst) throw new Error(`Untrusted IPC sender rejected on channel: ${channel}`);
       return handler(inst, event, ...(args as A));
@@ -132,6 +163,11 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
   handleTrusted(IPC_CHANNELS.TAB_MOVE, (inst, _e, tabId: unknown, index: unknown) => {
     if (typeof tabId !== 'string' || typeof index !== 'number') return;
     inst.tabManager.moveTab(tabId, index);
+  });
+
+  handleTrusted(IPC_CHANNELS.TAB_GET_PREVIEW, (inst, _e, tabId: unknown) => {
+    if (typeof tabId !== 'string' || !tabId) return null;
+    return inst.tabManager.captureTabPreview(tabId);
   });
 
   handleTrusted(IPC_CHANNELS.TAB_SLEEP, (inst, _e, tabId: unknown) => {
@@ -233,13 +269,13 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     Menu.buildFromTemplate(template).popup({ window: inst.windowManager.win });
   });
 
-  handleTrusted(IPC_CHANNELS.ESSENTIAL_OPEN, (inst, _e, item: unknown) => {
+  handleTrusted(IPC_CHANNELS.ESSENTIAL_OPEN, async (inst, _e, item: unknown) => {
     const candidate = item as Partial<EssentialItem> | null;
     if (!candidate || typeof candidate !== 'object' || typeof candidate.url !== 'string' || !isSafeNavigationUrl(candidate.url)) {
       return;
     }
-    ctx.setOverlayMode(inst, 'none');
-    return inst.tabManager.openEssential(candidate as EssentialItem);
+    await inst.tabManager.openEssential(candidate as EssentialItem);
+    if (inst.overlayMode !== 'none') ctx.setOverlayMode(inst, 'none');
   });
 
   handleTrusted(IPC_CHANNELS.ESSENTIAL_CONTEXT_MENU, (inst, _e, essentialId: unknown) => {
@@ -250,8 +286,11 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
       {
         label: '열기',
         click: () => {
-          ctx.setOverlayMode(inst, 'none');
-          void inst.tabManager.openEssential(item);
+          void inst.tabManager.openEssential(item).then(() => {
+            if (!inst.windowManager.win.isDestroyed() && inst.overlayMode !== 'none') {
+              ctx.setOverlayMode(inst, 'none');
+            }
+          });
         }
       },
       {
@@ -267,14 +306,14 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
 
   handleTrusted(IPC_CHANNELS.NAV_GO, async (inst, _e, input: unknown) => {
     if (typeof input !== 'string') return;
-    ctx.setOverlayMode(inst, 'none');
     await inst.tabManager.navigateActive(input, false);
+    if (inst.overlayMode !== 'none') ctx.setOverlayMode(inst, 'none');
   });
 
   handleTrusted(IPC_CHANNELS.NAV_CREATE_OR_GO, async (inst, _e, input: unknown) => {
     if (typeof input !== 'string') return;
-    ctx.setOverlayMode(inst, 'none');
     await inst.tabManager.navigateActive(input, true);
+    if (inst.overlayMode !== 'none') ctx.setOverlayMode(inst, 'none');
   });
 
   handleTrusted(IPC_CHANNELS.NAV_ZOOM, (inst, _e, action: unknown) => {
@@ -291,12 +330,11 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     inst.viewCoordinator.previewSidebarWidth(Math.round(Math.min(340, Math.max(188, width))));
   });
 
-  handleTrusted(IPC_CHANNELS.SIDEBAR_SET, (_inst, _e, mode: unknown) => {
-    if (typeof mode !== 'string' || !VALID_SIDEBAR_MODES.has(mode as SidebarMode)) return;
-    const nextMode = mode as SidebarMode;
-    ctx.stateStore.updateSettings({ sidebarMode: nextMode });
+  handleTrusted(IPC_CHANNELS.SIDEBAR_SET, (_inst, _e, _mode: unknown) => {
+    ctx.stateStore.updateSettings({ sidebarMode: 'expanded' });
     for (const item of ctx.instances.values()) {
-      if (nextMode !== 'compact' && item.overlayMode === 'hover-sidebar') {
+      item.viewCoordinator.setDockHoverOpen(false);
+      if (item.overlayMode === 'hover-sidebar') {
         ctx.setOverlayMode(item, 'none');
         continue;
       }
@@ -309,18 +347,39 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     }
   });
 
-  handleTrusted(IPC_CHANNELS.OVERLAY_OPEN, (inst, _e, mode: unknown) => {
+  handleTrusted(IPC_CHANNELS.DOCK_SET_HOVER, (inst, _e, open: unknown) => {
+    inst.viewCoordinator.setDockHoverOpen(Boolean(open));
+    ctx.broadcastToInstance(inst);
+  });
+
+  handleTrusted(IPC_CHANNELS.OVERLAY_OPEN, (inst, _e, mode: unknown, seed?: unknown) => {
     if (typeof mode !== 'string' || !VALID_OPEN_OVERLAY_MODES.has(mode as Exclude<OverlayMode, 'none'>)) return;
+    if (typeof seed === 'string' && seed.length > 0) {
+      inst.commandSeed = seed;
+    }
     ctx.setOverlayMode(inst, mode as Exclude<OverlayMode, 'none'>);
   });
 
   handleTrusted(IPC_CHANNELS.OVERLAY_CLOSE, (inst) => ctx.setOverlayMode(inst, 'none'));
 
+  handleTrusted(IPC_CHANNELS.OVERLAY_FOCUS_STANDBY, (inst) => {
+    if (!inst.tabManager.getActiveTabId() && inst.overlayMode === 'none') {
+      inst.viewCoordinator.focusOverlay();
+    }
+  });
+
   handleTrusted(IPC_CHANNELS.SETTINGS_UPDATE, (_inst, _e, partial: unknown) => {
     if (!partial || typeof partial !== 'object') return;
     const typedPartial = partial as Partial<BrowserSettings>;
+    const previousDefaultZoom = ctx.stateStore.getSettings().defaultZoomFactor;
     ctx.stateStore.updateSettings(typedPartial);
     ctx.sitePermissionManager.handleSettingsUpdated(typedPartial);
+    ctx.blockerService.syncSettings();
+    if ('defaultZoomFactor' in typedPartial) {
+      for (const item of ctx.instances.values()) {
+        item.tabManager.syncDefaultZoom(previousDefaultZoom);
+      }
+    }
     scheduleAppearanceSync();
   });
 
@@ -328,20 +387,35 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     inst.tabManager.setShortcutCapture(Boolean(enabled));
   });
 
-  handleTrusted(IPC_CHANNELS.SETTINGS_OPEN_TAB, async (inst) => {
-    ctx.setOverlayMode(inst, 'none');
-    await inst.tabManager.openSettingsTab();
+  handleTrusted(IPC_CHANNELS.SETTINGS_OPEN_TAB, (inst) => {
+    ctx.setOverlayMode(inst, 'settings-modal');
   });
 
   handleTrusted(IPC_CHANNELS.THEME_UPDATE, (_inst, _e, partial: unknown) => {
     if (!partial || typeof partial !== 'object') return;
+    const typedPartial = partial as Partial<ThemeConfig>;
     const current = ctx.stateStore.getSettings();
-    ctx.stateStore.updateSettings({
+    const materialChanged =
+      'material' in typedPartial && typedPartial.material !== current.theme.material;
+    const scrollModeChanged =
+      'scrollTopBarMode' in typedPartial &&
+      typedPartial.scrollTopBarMode !== current.theme.scrollTopBarMode;
+    const updated = ctx.stateStore.updateSettings({
       theme: {
         ...current.theme,
-        ...(partial as Partial<ThemeConfig>)
+        ...typedPartial
       }
     });
+    if (materialChanged || scrollModeChanged) {
+      if (scrollModeChanged) {
+        for (const item of ctx.instances.values()) {
+          item.viewCoordinator.resetScrollPhase(updated);
+        }
+      }
+      ctx.syncAllWindowsAppearance();
+      ctx.broadcastAllInstances();
+      return;
+    }
     scheduleAppearanceSync();
   });
 
@@ -349,65 +423,47 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     inst.tabManager.toggleActiveSiteTransparency()
   );
 
-  handleTrusted(IPC_CHANNELS.BACKGROUND_PICK_MEDIA, async (inst, _e, kind: unknown) => {
-    if (kind !== 'image' && kind !== 'video') return false;
-    const filters =
-      kind === 'image'
-        ? [
-            {
-              name: '이미지',
-              extensions: ['png', 'jpg', 'jpeg', 'webp', 'avif', 'gif']
-            }
-          ]
-        : [
-            {
-              name: '동영상',
-              extensions: ['mp4', 'webm']
-            }
-          ];
-    const result = await dialog.showOpenDialog(inst.windowManager.win, {
-      title: kind === 'image' ? '배경 이미지 선택' : '배경 루프 비디오 선택',
-      properties: ['openFile'],
-      filters
-    });
-    if (result.canceled || result.filePaths.length === 0) return false;
-    const filePath = result.filePaths[0];
-    const current = ctx.stateStore.getSettings();
-    ctx.stateStore.updateSettings({
-      theme: {
-        ...current.theme,
-        background: {
-          ...current.theme.background,
-          type: kind,
-          mediaPath: filePath,
-          mediaFileName: basename(filePath)
-        }
-      }
-    });
-    ctx.broadcastAllInstances();
-    return true;
-  });
-
-  handleTrusted(IPC_CHANNELS.BACKGROUND_CLEAR_MEDIA, () => {
-    const current = ctx.stateStore.getSettings();
-    const curType = current.theme.background.type;
-    ctx.stateStore.updateSettings({
-      theme: {
-        ...current.theme,
-        background: {
-          ...current.theme.background,
-          type: curType === 'image' || curType === 'video' ? 'none' : curType,
-          mediaPath: '',
-          mediaFileName: ''
-        }
-      }
-    });
-    ctx.broadcastAllInstances();
-  });
-
   handleTrusted(IPC_CHANNELS.FAVICON_DATA_URL, async (_inst, _e, faviconUrl: unknown) => {
     if (typeof faviconUrl !== 'string') return null;
     return fetchSafeFaviconDataUrl(faviconUrl);
+  });
+
+  handleTrusted(IPC_CHANNELS.SEARCH_SUGGEST, async (_inst, _e, rawQuery: unknown) => {
+    if (typeof rawQuery !== 'string') return [];
+    const query = rawQuery.trim().slice(0, 120);
+    if (!query) return [];
+    const isDuckDuckGo = ctx.stateStore.getSettings().searchEngine === 'duckduckgo';
+    const endpoint = isDuckDuckGo
+      ? `https://ac.duckduckgo.com/ac/?q=${encodeURIComponent(query)}`
+      : `https://suggestqueries.google.com/complete/search?client=firefox&hl=ko&q=${encodeURIComponent(query)}`;
+    try {
+      const response = await net.fetch(endpoint, { signal: AbortSignal.timeout(1200) });
+      if (!response.ok) return [];
+      const data: unknown = await response.json();
+      const rawItems: unknown[] = isDuckDuckGo
+        ? Array.isArray(data)
+          ? data.map((entry) =>
+              entry && typeof entry === 'object' ? (entry as { phrase?: unknown }).phrase : null
+            )
+          : []
+        : Array.isArray(data) && Array.isArray(data[1])
+          ? (data[1] as unknown[])
+          : [];
+      const deduped: string[] = [];
+      const seen = new Set<string>();
+      for (const item of rawItems) {
+        if (typeof item !== 'string') continue;
+        const cleaned = item.trim();
+        const key = cleaned.toLowerCase();
+        if (!cleaned || seen.has(key)) continue;
+        seen.add(key);
+        deduped.push(cleaned);
+        if (deduped.length >= 5) break;
+      }
+      return deduped;
+    } catch {
+      return [];
+    }
   });
 
   handleTrusted(IPC_CHANNELS.ADBLOCK_TOGGLE_SITE, (inst) => {
@@ -418,6 +474,7 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     if (typeof hostname !== 'string') return;
     const next = ctx.stateStore.getSettings().adblockWhitelist.filter((h) => h !== hostname);
     ctx.stateStore.updateSettings({ adblockWhitelist: next });
+    ctx.blockerService.syncSettings();
     for (const item of ctx.instances.values()) item.tabManager.syncAdblockWhitelistFlags();
     ctx.broadcastAllInstances();
   });
@@ -606,7 +663,11 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
       const view = inst.tabManager.getTabViewByWcId(pending.targetWcId);
       if (view && !view.webContents.isDestroyed()) {
         const dec = await ctx.passwordVault.decryptCredential(credentialId, view.webContents.getURL());
-        if (dec) {
+        if (
+          dec &&
+          !view.webContents.isDestroyed() &&
+          normalizeStrictOrigin(view.webContents.getURL()) === pending.origin
+        ) {
           view.webContents.send(IPC_CHANNELS.WEBVIEW_FILL_CREDENTIAL, dec);
           view.webContents.focus();
         }
@@ -626,38 +687,6 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     assertInternalSettingsSender(inst, event, IPC_CHANNELS.PASSWORD_REVEAL);
     if (inst.isIncognito || typeof credentialId !== 'string') return null;
     return ctx.passwordVault.revealCredential(credentialId);
-  });
-
-  handleTrusted(IPC_CHANNELS.GEMINI_SET_KEY, async (inst, event, apiKey: unknown) => {
-    assertInternalSettingsSender(inst, event, IPC_CHANNELS.GEMINI_SET_KEY);
-    if (typeof apiKey !== 'string') return false;
-    const saved = await ctx.geminiService.setApiKey(apiKey);
-    ctx.broadcastAllInstances();
-    return saved;
-  });
-
-  handleTrusted(IPC_CHANNELS.GEMINI_CLEAR_KEY, (inst, event) => {
-    assertInternalSettingsSender(inst, event, IPC_CHANNELS.GEMINI_CLEAR_KEY);
-    ctx.geminiService.clearApiKey();
-    ctx.broadcastAllInstances();
-  });
-
-  handleTrusted(IPC_CHANNELS.GEMINI_ASK, async (inst, _e, prompt: unknown) => {
-    if (typeof prompt !== 'string') {
-      return { ok: false as const, error: '질문을 입력해 주세요.' };
-    }
-    try {
-      const answer =
-        ctx.stateStore.getSettings().geminiIntegrationMode === 'web'
-          ? await inst.tabManager.askGeminiWeb(prompt)
-          : await ctx.geminiService.ask(prompt);
-      return { ok: true as const, answer };
-    } catch (error) {
-      return {
-        ok: false as const,
-        error: error instanceof Error ? error.message : 'Gemini 답변을 불러오지 못했습니다.'
-      };
-    }
   });
 
   handleTrusted(IPC_CHANNELS.BACKUP_EXPORT, async (inst) => {
@@ -685,14 +714,17 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     try {
       const stat = await fs.promises.stat(res.filePaths[0]);
       if (!stat.isFile() || stat.size > MAX_IMPORT_BYTES) return false;
+      const previousDefaultZoom = ctx.stateStore.getSettings().defaultZoomFactor;
       const raw = await fs.promises.readFile(res.filePaths[0], 'utf8');
       const ok = ctx.stateStore.importBackupJson(raw);
       if (ok) {
         ctx.sitePermissionManager.handleSettingsUpdated(ctx.stateStore.getSettings());
+        ctx.blockerService.syncSettings();
         ctx.syncAllWindowsAppearance();
         for (const item of ctx.instances.values()) {
           item.tabManager.syncBookmarkFlags();
           item.tabManager.syncAdblockWhitelistFlags();
+          item.tabManager.syncDefaultZoom(previousDefaultZoom);
         }
         ctx.broadcastAllInstances();
       }
@@ -729,36 +761,56 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     app.quit();
   });
 
-  ipcMain.on(IPC_CHANNELS.ADBLOCK_SYNC_SCRIPTLETS, (event, url) => {
+  const resolveScriptletsForEvent = (
+    sender: Electron.WebContents | undefined,
+    url: unknown
+  ) => {
     if (
-      !event.sender ||
-      event.sender.isDestroyed() ||
-      ctx.isAnyUiWebContents(event.sender.id) ||
+      !sender ||
+      sender.isDestroyed() ||
+      ctx.isAnyUiWebContents(sender.id) ||
       typeof url !== 'string' ||
       !isSafeNavigationUrl(url)
     ) {
-      event.returnValue = { css: '', script: '' };
-      return;
+      return { css: '', script: '' };
     }
-    const topPageUrl = ctx.getAllTabUrls(event.sender.id);
-    event.returnValue = ctx.blockerService?.getSyncScriptletsForUrl(url, topPageUrl) ?? {
-      css: '',
-      script: ''
-    };
+    const topPageUrl = ctx.getAllTabUrls(sender.id);
+    return (
+      ctx.blockerService?.getSyncScriptletsForUrl(url, topPageUrl) ?? {
+        css: '',
+        script: ''
+      }
+    );
+  };
+
+  registerOn(IPC_CHANNELS.ADBLOCK_SYNC_SCRIPTLETS, (event, url: unknown) => {
+    event.returnValue = resolveScriptletsForEvent(event.sender, url);
   });
 
-  ipcMain.on(IPC_CHANNELS.WEBVIEW_FORM_DIRTY, (event, dirty) => {
-    if (!event.sender || event.sender.isDestroyed() || ctx.isAnyUiWebContents(event.sender.id)) return;
+  registerHandle(IPC_CHANNELS.ADBLOCK_ASYNC_SCRIPTLETS, (event, url) => {
+    return resolveScriptletsForEvent(event.sender, url);
+  });
+
+  registerOn(IPC_CHANNELS.WEBVIEW_FORM_DIRTY, (event, dirty: unknown) => {
+    if (
+      !event.sender ||
+      event.sender.isDestroyed() ||
+      event.senderFrame !== event.sender.mainFrame ||
+      ctx.isAnyUiWebContents(event.sender.id)
+    ) {
+      return;
+    }
     ctx.resolveInstanceByWebviewWc(event.sender.id)?.tabManager.markFormDirtyByWcId(
       event.sender.id,
       Boolean(dirty)
     );
   });
 
-  ipcMain.on(IPC_CHANNELS.WEBVIEW_PASSWORD_SUBMITTED, async (event, payload) => {
+  registerOn(IPC_CHANNELS.WEBVIEW_PASSWORD_SUBMITTED, async (event, payload: unknown) => {
     if (
       !event.sender ||
       event.sender.isDestroyed() ||
+      event.senderFrame !== event.sender.mainFrame ||
       ctx.isAnyUiWebContents(event.sender.id) ||
       !payload ||
       typeof payload !== 'object'
@@ -767,20 +819,26 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     }
     const inst = ctx.resolveInstanceByWebviewWc(event.sender.id);
     if (!inst || inst.isIncognito || !ctx.stateStore.getSettings().passwordSavePromptEnabled) return;
-    if (typeof payload.username !== 'string' || typeof payload.password !== 'string') return;
+    const activeTabId = inst.tabManager.getActiveTabId();
+    const activeWc = activeTabId ? inst.tabManager.getTabWebContents(activeTabId) : null;
+    if (!activeWc || activeWc.id !== event.sender.id) return;
+    const { username, password } = payload as { username?: unknown; password?: unknown };
+    if (typeof username !== 'string' || typeof password !== 'string') return;
     const senderUrl = event.sender.getURL();
     if (
-      (await ctx.passwordVault.stageSavePrompt(inst.id, senderUrl, payload.username, payload.password)) &&
-      !inst.windowManager.win.isDestroyed()
+      (await ctx.passwordVault.stageSavePrompt(inst.id, senderUrl, username, password)) &&
+      !inst.windowManager.win.isDestroyed() &&
+      inst.overlayMode === 'none'
     ) {
       ctx.setOverlayMode(inst, 'password-prompt');
     }
   });
 
-  ipcMain.on(IPC_CHANNELS.WEBVIEW_PASSWORD_FIELD_FOCUS, (event, rect) => {
+  registerOn(IPC_CHANNELS.WEBVIEW_PASSWORD_FIELD_FOCUS, (event, rect: unknown) => {
     if (
       !event.sender ||
       event.sender.isDestroyed() ||
+      event.senderFrame !== event.sender.mainFrame ||
       ctx.isAnyUiWebContents(event.sender.id) ||
       !rect ||
       typeof rect !== 'object'
@@ -790,6 +848,9 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     const inst = ctx.resolveInstanceByWebviewWc(event.sender.id);
     if (!inst || inst.isIncognito) return;
     if (inst.overlayMode !== 'none' && inst.overlayMode !== 'autofill-picker') return;
+    const activeTabId = inst.tabManager.getActiveTabId();
+    const activeWc = activeTabId ? inst.tabManager.getTabWebContents(activeTabId) : null;
+    if (!activeWc || activeWc.id !== event.sender.id) return;
     const view = inst.tabManager.getTabViewByWcId(event.sender.id);
     if (!view) return;
     const senderUrl = event.sender.getURL();
@@ -798,10 +859,13 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     const candidates = ctx.passwordVault.getCandidatesForOrigin(senderUrl);
     if (candidates.length === 0) return;
     const viewBounds = view.getBounds();
-    const rx = typeof rect.x === 'number' && Number.isFinite(rect.x) ? rect.x : 0;
-    const ry = typeof rect.y === 'number' && Number.isFinite(rect.y) ? rect.y : 0;
-    const rw = typeof rect.width === 'number' && Number.isFinite(rect.width) ? rect.width : 220;
-    const rh = typeof rect.height === 'number' && Number.isFinite(rect.height) ? rect.height : 32;
+    const rawRect = rect as { x?: unknown; y?: unknown; width?: unknown; height?: unknown };
+    const rx = typeof rawRect.x === 'number' && Number.isFinite(rawRect.x) ? rawRect.x : 0;
+    const ry = typeof rawRect.y === 'number' && Number.isFinite(rawRect.y) ? rawRect.y : 0;
+    const rw =
+      typeof rawRect.width === 'number' && Number.isFinite(rawRect.width) ? rawRect.width : 220;
+    const rh =
+      typeof rawRect.height === 'number' && Number.isFinite(rawRect.height) ? rawRect.height : 32;
     inst.pendingAutofill = {
       targetWcId: event.sender.id,
       origin,
@@ -816,7 +880,30 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     ctx.setOverlayMode(inst, 'autofill-picker');
   });
 
+  registerOn(IPC_CHANNELS.WEBVIEW_SCROLL_STATE, (event, collapsed: unknown) => {
+    if (
+      !event.sender ||
+      event.sender.isDestroyed() ||
+      event.senderFrame !== event.sender.mainFrame ||
+      ctx.isAnyUiWebContents(event.sender.id)
+    ) {
+      return;
+    }
+    const inst = ctx.resolveInstanceByWebviewWc(event.sender.id);
+    if (!inst) return;
+    const activeTabId = inst.tabManager.getActiveTabId();
+    const activeWc = activeTabId ? inst.tabManager.getTabWebContents(activeTabId) : null;
+    if (!activeWc || activeWc.id !== event.sender.id) return;
+    inst.tabManager.setScrollCollapsedForWcId(event.sender.id, Boolean(collapsed));
+  });
+
   return () => {
+    for (const channel of registeredHandleChannels) {
+      ipcMain.removeHandler(channel);
+    }
+    for (const [channel, listener] of registeredListeners) {
+      ipcMain.removeListener(channel, listener);
+    }
     if (appearanceSyncTimer) {
       clearTimeout(appearanceSyncTimer);
       appearanceSyncTimer = null;
