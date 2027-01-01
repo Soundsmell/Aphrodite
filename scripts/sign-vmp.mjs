@@ -60,23 +60,16 @@ export function signPackageWithCastlabsEvs(targetDir, executableName = 'Aphrodit
 
   const signingStartedAt = Date.now();
   console.log(`[sign-vmp] Signing package directory via castlabs-evs: ${targetDir}`);
-  const evsArgs =
-    process.env.EVS_ACCOUNT && process.env.EVS_PASSWORD
-      ? [
-          '-m',
-          'castlabs_evs.vmp',
-          '-n',
-          'sign-pkg',
-          '-A',
-          process.env.EVS_ACCOUNT,
-          '-P',
-          process.env.EVS_PASSWORD,
-          targetDir
-        ]
-      : ['-m', 'castlabs_evs.vmp', '-n', 'sign-pkg', targetDir];
-  const result = spawnSync(pythonCommand, evsArgs, {
+  const account = process.env.EVS_ACCOUNT?.trim();
+  const password = process.env.EVS_PASSWORD?.trim();
+  const result = spawnSync(pythonCommand, ['-m', 'castlabs_evs.vmp', '-n', 'sign-pkg', targetDir], {
     stdio: 'inherit',
-    env: process.env
+    env: {
+      ...process.env,
+      EVS_NO_ASK: '1',
+      ...(account ? { EVS_ACCOUNT_NAME: account } : {}),
+      ...(password ? { EVS_PASSWD: password } : {})
+    }
   });
 
   if (result.error) {
