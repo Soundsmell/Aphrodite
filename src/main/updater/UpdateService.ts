@@ -5,6 +5,8 @@ import path from 'node:path';
 import { app, net } from 'electron';
 import type { UpdateStatus } from '@shared/types/settings';
 
+export const SILENT_NSIS_UPDATE_ARGS = ['--updated', '--force-run', '/S'] as const;
+
 const DEFAULT_FEED_URL = 'https://api.github.com/repos/Soundsmell/Aphrodite/releases/latest';
 const INSTALLER_ASSET_RE = /^Aphrodite-Setup-.*\.exe$/i;
 const CHECKSUM_ASSET_NAME = 'SHA256SUMS.txt';
@@ -144,6 +146,10 @@ export class UpdateService {
 
   getStatus(): UpdateStatus {
     return { ...this.status };
+  }
+
+  getSilentInstallArgs(): readonly string[] {
+    return SILENT_NSIS_UPDATE_ARGS;
   }
 
   setFeedUrlForTest(url: string | null): void {
@@ -586,9 +592,10 @@ export class UpdateService {
       return true;
     }
 
-    const child = spawn(this.downloadedInstallerPath, [], {
+    const child = spawn(this.downloadedInstallerPath, [...SILENT_NSIS_UPDATE_ARGS], {
       detached: true,
-      stdio: 'ignore'
+      stdio: 'ignore',
+      windowsHide: true
     });
     child.unref();
     app.quit();

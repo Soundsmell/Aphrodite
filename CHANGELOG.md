@@ -2,6 +2,18 @@
 
 All notable changes to Aphrodite are documented in this file.
 
+## [0.1.5] - 2027-01-02
+
+Aphrodite 0.1.5 delivers silent background in-browser updates and resolves a Windows 11 DirectComposition compositing artifact beside the floating dock.
+
+### Changes
+
+- In-browser updates now install silently in the background without opening the NSIS installer wizard, and automatically relaunch the browser once updated.
+
+### Fixes
+
+- Eliminated a faint translucent rectangle artifact beside the floating dock caused by Windows 11 DirectComposition DPI-offset backdrop compositing and clipped shadow bounds on child views.
+
 ## [0.1.4] - 2027-01-02
 
 Aphrodite 0.1.4 refines media-playback dock behavior and center notch window dragging for a smoother, distraction-free browsing experience.

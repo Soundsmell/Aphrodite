@@ -563,7 +563,7 @@ export class ViewCoordinator {
     const edgeOffset = pad + 6;
     const itemCount = this.dockTabCount + this.dockEssentialCount;
     const capsuleH = 8 + (1 + itemCount) * 48;
-    const rawNaturalH = capsuleH + 24;
+    const rawNaturalH = capsuleH + 48;
     const even = (n: number) => Math.ceil(n / 2) * 2;
     const isExpandedStage = this.dockHoverOpen || this.hideDockTimer !== null;
     const isEdgeSensor =
@@ -572,7 +572,7 @@ export class ViewCoordinator {
       ? DOCK_EDGE_SENSOR_W
       : isExpandedStage
         ? edgeOffset + 360
-        : edgeOffset + 76;
+        : edgeOffset + 96;
     const tabTop =
       this.animatedTabY ??
       (this.topBarScrollPhase !== 'expanded' && !isFullscreen

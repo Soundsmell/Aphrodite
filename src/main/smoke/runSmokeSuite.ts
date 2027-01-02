@@ -1358,7 +1358,7 @@ export async function runSmokeSuite(
   const createdTabId = await mainInst.tabManager.createTab(sampleDesignUrl, true);
   const activeTab = mainInst.tabManager.getActiveTab();
   const layoutPad = ctx.stateStore.getSettings().theme.padding;
-  const expectedDockRestW = layoutPad + 6 + 76;
+  const expectedDockRestW = layoutPad + 6 + 96;
   const expectedDockHoverW = layoutPad + 6 + 360;
   const tabAttached = Boolean(
     createdTabId &&
@@ -1916,6 +1916,48 @@ export async function runSmokeSuite(
       pillMovedOk
     );
   })();
+
+  let dockNoBackdropFilterRectDiag: Record<string, unknown> | null = null;
+  const dockNoBackdropFilterRectOk = await waitForCondition(async () => {
+    const db = mainInst.viewCoordinator.dockView.getBounds();
+    const snap = (await dockWc.executeJavaScript(`(() => {
+      const dockCapsule = document.querySelector('.dock-capsule');
+      if (!dockCapsule) return { hasCapsule: false };
+      const cs = getComputedStyle(dockCapsule);
+      const r = dockCapsule.getBoundingClientRect();
+      const rightClearance = Number((window.innerWidth - r.right).toFixed(1));
+      const bottomClearance = Number((window.innerHeight - r.bottom).toFixed(1));
+      return {
+        hasCapsule: true,
+        backdropFilter: cs.backdropFilter,
+        winW: window.innerWidth,
+        winH: window.innerHeight,
+        rectRight: Number(r.right.toFixed(1)),
+        rectBottom: Number(r.bottom.toFixed(1)),
+        rightClearance,
+        bottomClearance
+      };
+    })()`)) as {
+      hasCapsule: boolean;
+      backdropFilter?: string;
+      winW?: number;
+      winH?: number;
+      rectRight?: number;
+      rectBottom?: number;
+      rightClearance?: number;
+      bottomClearance?: number;
+    };
+    const ok = Boolean(
+      snap.hasCapsule &&
+        snap.backdropFilter === 'none' &&
+        typeof snap.rightClearance === 'number' &&
+        snap.rightClearance >= 24 &&
+        typeof snap.bottomClearance === 'number' &&
+        snap.bottomClearance >= 24
+    );
+    dockNoBackdropFilterRectDiag = { db, ...snap, ok };
+    return ok;
+  }, 1500);
 
   // Verify in-capsule + New Tab button ([data-dock-plus]) position & concentric [data-dock-pill] alignment in 'top' and 'bottom' modes
   let dockNewTabPosDiag: Record<string, unknown> | null = null;
@@ -3990,13 +4032,19 @@ export async function runSmokeSuite(
   const tamperedCheckStatus = await ctx.updateService.checkForUpdates();
   const tamperedDownloadStatus = await ctx.updateService.downloadUpdate();
   ctx.updateService.setFeedUrlForTest(null);
+  const silentInstallArgs = ctx.updateService.getSilentInstallArgs();
+  const silentNsisArgsOk =
+    silentInstallArgs.includes('--updated') &&
+    silentInstallArgs.includes('--force-run') &&
+    silentInstallArgs.includes('/S');
   const autoUpdaterOk = Boolean(
     updateCheckStatus.phase === 'available' &&
       updateCheckStatus.latestVersion === '99.9.9' &&
       updateDownloadStatus.phase === 'downloaded' &&
       tamperedCheckStatus.phase === 'available' &&
       tamperedCheckStatus.latestVersion === '99.9.10' &&
-      tamperedDownloadStatus.phase === 'error'
+      tamperedDownloadStatus.phase === 'error' &&
+      silentNsisArgsOk
   );
 
   const shellLoadedOk = Boolean(
@@ -4046,6 +4094,7 @@ export async function runSmokeSuite(
     blurAutoDismissOk,
     caelestiaScrollAndBlurOk,
     dockCapsuleOption3Ok,
+    dockNoBackdropFilterRectOk,
     dockNewTabPositionOk,
     dockHoverPreviewOk,
     dockHoverResetOnFullOverlayOk,
@@ -4088,6 +4137,7 @@ export async function runSmokeSuite(
     glassColorPickerRealPointerOk,
     essentialRealClickOk,
     languageSwitchingOk,
+    silentNsisArgsOk,
     autoUpdaterOk
   };
 
@@ -4135,6 +4185,7 @@ export async function runSmokeSuite(
         dockExpandedBoundsDiag,
         alwaysOnDockDiag,
         dockCapsuleDiag,
+        dockNoBackdropFilterRectDiag,
         dockNewTabPosDiag,
         dockHoverPreviewDiag,
         dockHoverResetDiag,
@@ -4159,6 +4210,7 @@ export async function runSmokeSuite(
         zOrderAfterSwitch1,
         zOrderAfterSwitch2,
         dockCapsuleOption3Ok,
+    dockNoBackdropFilterRectOk,
         dockNewTabPositionOk,
         dockHoverPreviewOk,
         sidebarCycleOk
@@ -4200,7 +4252,9 @@ export async function runSmokeSuite(
           updateCheckStatus,
           updateDownloadStatus,
           tamperedCheckStatus,
-          tamperedDownloadStatus
+          tamperedDownloadStatus,
+          silentInstallArgs,
+          silentNsisArgsOk
         }
       },
       commandBar: {

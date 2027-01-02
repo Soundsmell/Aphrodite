@@ -2370,21 +2370,19 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    background: rgba(42, 42, 46, 0.90);
-    backdrop-filter: blur(28px) saturate(160%);
-    -webkit-backdrop-filter: blur(28px) saturate(160%);
+    background: rgba(38, 38, 42, 0.96);
     border: none;
     box-shadow:
-      0 10px 30px rgba(0, 0, 0, 0.42),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+      0 4px 12px rgba(0, 0, 0, 0.34),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.07);
   }
 
   .dock-stage.light .dock-capsule {
-    background: rgba(246, 246, 250, 0.90);
+    background: rgba(246, 246, 250, 0.96);
     box-shadow:
-      0 16px 36px rgba(0, 0, 0, 0.14),
+      0 4px 14px rgba(0, 0, 0, 0.14),
       inset 0 0 0 1px rgba(0, 0, 0, 0.09),
-      inset 0 1px 0 rgba(255, 255, 255, 0.84);
+      inset 0 1px 0 rgba(255, 255, 255, 0.86);
   }
 
   .dock-sliding-pill {
@@ -2511,9 +2509,7 @@
     width: 232px;
     padding: 8px;
     border-radius: 18px;
-    background: rgba(36, 36, 40, 0.95);
-    backdrop-filter: blur(28px) saturate(165%);
-    -webkit-backdrop-filter: blur(28px) saturate(165%);
+    background: rgba(34, 34, 38, 0.97);
     border: 1px solid rgba(255, 255, 255, 0.09);
     box-shadow: 0 12px 26px rgba(0, 0, 0, 0.40);
     transform: translate3d(0, -50%, 0);
@@ -2712,7 +2708,6 @@
     border-radius: 0 0 20px 20px;
     border-bottom: none;
     background: var(--notch-fill);
-    backdrop-filter: var(--sheet-blur);
     box-shadow: 0 16px 38px rgba(0, 0, 0, 0.48);
     cursor: default;
     pointer-events: auto;
@@ -3196,7 +3191,6 @@
     border-radius: var(--radius-floating);
     border: 1px solid var(--border-hairline);
     background: var(--sheet-bg);
-    backdrop-filter: var(--sheet-blur);
     box-shadow: var(--sheet-shadow);
     pointer-events: auto;
     will-change: transform, opacity;
