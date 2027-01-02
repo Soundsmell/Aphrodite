@@ -27,6 +27,7 @@
     Star,
     X
   } from 'lucide-svelte';
+  import { getUiCopy } from '@shared/i18n';
   import { DEFAULT_SHORTCUT_BINDINGS, type BrowserSnapshot } from '@shared/types/settings';
   import { matchesShortcut } from '@shared/utils/shortcuts';
   import { MOTION_PRESETS } from '@shared/utils/motion';
@@ -42,11 +43,7 @@
   import {
     ACCENT_SWATCHES,
     buildAccentCssVars,
-    COLOR_SCHEMES,
-    MATERIALS,
-    SCROLL_TOPBAR_MODES,
-    DOCK_NEWTAB_POSITIONS,
-    SIDEBAR_POSITIONS
+    getStudioOptions
   } from '../components/studioOptions';
   import {
     backdropFade,
@@ -190,6 +187,9 @@
   const activeTab = $derived(
     snapshot?.tabs.find((t) => t.id === snapshot?.activeTabId) ?? null
   );
+  const lang = $derived(snapshot?.resolvedLanguage ?? 'ko');
+  const copy = $derived(getUiCopy(lang));
+  const studio = $derived(getStudioOptions(lang));
   const mode = $derived(snapshot?.overlayMode ?? 'none');
   const scrollPhase = $derived(snapshot?.topBarScrollPhase ?? 'expanded');
   const theme = $derived(snapshot?.settings.theme);
@@ -320,7 +320,7 @@
 
   const activeDomainInfo = $derived(extractDisplayDomain(activeTab?.url ?? ''));
   const activeDomainLabel = $derived(
-    activeDomainInfo.domain || activeTab?.title || '새 탭'
+    activeDomainInfo.domain || activeTab?.title || copy.shell.newTab
   );
   const isSiteAdblockActive = $derived(
     Boolean(
@@ -337,7 +337,7 @@
   interface SiteSuggestion {
     type: 'site';
     key: string;
-    kind: '탭' | '고정' | '북마크' | '기록';
+    kind: string;
     title: string;
     url: string;
     favicon: string;
@@ -387,7 +387,7 @@
           rawSites.push({
             type: 'site',
             key: `tab-${t.id}`,
-            kind: '탭',
+            kind: copy.commandBar.groups.openTab,
             title: t.title || extractDisplayDomain(t.url).domain,
             url: t.url,
             favicon: t.favicon,
@@ -405,7 +405,7 @@
             rawSites.push({
               type: 'site',
               key: `ess-${ess.id}`,
-              kind: '고정',
+              kind: lang === 'en' ? 'Pinned' : '고정',
               title: ess.title,
               url: ess.url,
               favicon: ess.favicon
@@ -421,7 +421,7 @@
           rawSites.push({
             type: 'site',
             key: `bm-${b.id}`,
-            kind: '북마크',
+            kind: copy.commandBar.groups.bookmark,
             title: b.title || extractDisplayDomain(b.url).domain,
             url: b.url,
             favicon: b.favicon
@@ -436,7 +436,7 @@
           rawSites.push({
             type: 'site',
             key: `hist-${h.id}`,
-            kind: '기록',
+            kind: copy.commandBar.groups.history,
             title: h.title || extractDisplayDomain(h.url).domain,
             url: h.url,
             favicon: h.favicon
@@ -461,11 +461,11 @@
 
     const autoGroup: SuggestionGroup | null =
       autoItems.length > 0
-        ? { id: 'autocomplete', label: '검색어 자동완성', items: autoItems }
+        ? { id: 'autocomplete', label: copy.commandBar.groups.suggestions, items: autoItems }
         : null;
     const sitesGroup: SuggestionGroup | null =
       siteItems.length > 0
-        ? { id: 'sites', label: '연동 사이트', items: siteItems }
+        ? { id: 'sites', label: lang === 'en' ? 'Linked Sites' : '연동 사이트', items: siteItems }
         : null;
 
     const ordered =
@@ -534,16 +534,16 @@
       if (!tab) return null;
       const domainInfo = extractDisplayDomain(tab.url);
       const badge = tab.isSleeping
-        ? '절전'
+        ? copy.dock.sleeping
         : tab.isAudioPlaying
-          ? '오디오'
+          ? (lang === 'en' ? 'Audio' : '오디오')
           : tab.isEssential
-            ? '고정'
+            ? (lang === 'en' ? 'Pinned' : '고정')
             : null;
       return {
         targetTabId: tab.id,
-        title: tab.title || '새 탭',
-        domain: domainInfo.isEmpty ? '새 탭' : domainInfo.domain,
+        title: tab.title || copy.shell.newTab,
+        domain: domainInfo.isEmpty ? copy.shell.newTab : domainInfo.domain,
         url: tab.url,
         favicon: tab.favicon,
         badge
@@ -565,11 +565,15 @@
       null;
     return {
       targetTabId: matchedTab?.id ?? null,
-      title: matchedTab?.title || ess.title || essDomain.domain || '고정 사이트',
+      title: matchedTab?.title || ess.title || essDomain.domain || copy.dock.pinnedSites,
       domain: essDomain.isEmpty ? ess.title : essDomain.domain,
       url: matchedTab?.url || ess.url,
       favicon: matchedTab?.favicon || ess.favicon,
-      badge: matchedTab?.isSleeping ? '절전' : matchedTab?.isAudioPlaying ? '오디오' : '고정'
+      badge: matchedTab?.isSleeping
+        ? copy.dock.sleeping
+        : matchedTab?.isAudioPlaying
+          ? (lang === 'en' ? 'Audio' : '오디오')
+          : (lang === 'en' ? 'Pinned' : '고정')
     };
   });
 
@@ -1016,8 +1020,8 @@
         type="button"
         class="dock-slot dock-plus-slot"
         data-dock-plus
-        aria-label="새 탭"
-        title="새 탭"
+        aria-label={copy.dock.newTab}
+        title={copy.dock.newTab}
         onpointerenter={clearDockSlotHover}
         onclick={() => void window.aphrodite.openOverlay('command-new')}
       >
@@ -1033,7 +1037,7 @@
       <div
         class="dock-cluster"
         role="region"
-        aria-label="플로팅 독"
+        aria-label={lang === 'en' ? 'Floating Dock' : '플로팅 독'}
       >
         <div
           bind:this={dockCapsuleEl}
@@ -1055,7 +1059,7 @@
           {/if}
 
           {#if dockEssentials.length > 0}
-            <div class="dock-essentials" role="group" aria-label="고정 사이트">
+            <div class="dock-essentials" role="group" aria-label={copy.dock.pinnedSites}>
               {#each dockEssentials as item, i (item.id)}
                 <button
                   type="button"
@@ -1066,7 +1070,13 @@
                   aria-label={item.title}
                   onpointerenter={() =>
                     hoverDockSlot('essential', item.id, i)}
-                  onclick={() => void window.aphrodite.openEssential(item)}
+                  onclick={() =>
+                    void window.aphrodite.openEssential({
+                      id: item.id,
+                      url: item.url,
+                      title: item.title,
+                      favicon: item.favicon
+                    })}
                   oncontextmenu={(e) => {
                     e.preventDefault();
                     void window.aphrodite.showEssentialContextMenu(item.id);
@@ -1108,8 +1118,8 @@
                       class:active={isActive}
                       class:sleeping={tab.isSleeping}
                       data-dock-item
-                      title={tab.title || '새 탭'}
-                      aria-label={tab.title || '새 탭'}
+                      title={tab.title || copy.shell.newTab}
+                      aria-label={tab.title || copy.shell.newTab}
                       onclick={() => void window.aphrodite.switchTab(tab.id)}
                       onauxclick={(e) => {
                         if (e.button === 1) {
@@ -1206,7 +1216,7 @@
         out:notchOut
         role="toolbar"
         tabindex="-1"
-        aria-label="플로팅 주소 막대"
+        aria-label={lang === 'en' ? 'Floating Address Bar' : '플로팅 주소 막대'}
         onkeydown={handleDialogKeydown}
         onpointerenter={handleNotchPointerEnter}
         onpointerleave={handleNotchPointerLeave}
@@ -1220,8 +1230,8 @@
             type="button"
             class="notch-icon-btn"
             disabled={!activeTab?.canGoBack}
-            aria-label="뒤로"
-            title="뒤로"
+            aria-label={copy.shell.back}
+            title={copy.shell.back}
             onclick={() => void window.aphrodite.goBack()}
           >
             <ChevronLeft size={15} strokeWidth={1.85} />
@@ -1230,8 +1240,8 @@
             type="button"
             class="notch-icon-btn"
             disabled={!activeTab?.canGoForward}
-            aria-label="앞으로"
-            title="앞으로"
+            aria-label={copy.shell.forward}
+            title={copy.shell.forward}
             onclick={() => void window.aphrodite.goForward()}
           >
             <ChevronRight size={15} strokeWidth={1.85} />
@@ -1241,12 +1251,12 @@
             class="notch-icon-btn"
             class:shield-off={isWebTab && !isSiteAdblockActive}
             disabled={!isWebTab}
-            aria-label={isSiteAdblockActive ? '광고 차단 켜짐' : '광고 차단 꺼짐'}
+            aria-label={isSiteAdblockActive ? copy.shell.adblockActive : copy.shell.adblockPaused}
             title={!isWebTab
-              ? '내부 페이지'
+              ? (lang === 'en' ? 'Internal Page' : '내부 페이지')
               : isSiteAdblockActive
-                ? '이 사이트 광고 차단 켜짐'
-                : '이 사이트 광고 차단 꺼짐'}
+                ? copy.shell.adblockActive
+                : copy.shell.adblockPaused}
             onclick={() => void window.aphrodite.toggleSiteAdblock()}
           >
             <ShieldCheck size={13.5} strokeWidth={1.8} />
@@ -1273,8 +1283,8 @@
               type="button"
               class="notch-icon-btn"
               class:bookmarked={activeTab.isBookmarked}
-              aria-label={activeTab.isBookmarked ? '북마크 해제' : '북마크 추가'}
-              title={activeTab.isBookmarked ? '북마크 해제' : '북마크 추가'}
+              aria-label={activeTab.isBookmarked ? copy.shell.bookmarkRemove : copy.shell.bookmarkAdd}
+              title={activeTab.isBookmarked ? copy.shell.bookmarkRemove : copy.shell.bookmarkAdd}
               onclick={() => void window.aphrodite.toggleActiveBookmark()}
             >
               <Star
@@ -1288,8 +1298,8 @@
           <button
             type="button"
             class="notch-icon-btn"
-            aria-label="새로고침"
-            title="새로고침"
+            aria-label={copy.shell.reload}
+            title={copy.shell.reload}
             onclick={() => void window.aphrodite.reload()}
           >
             <RotateCw size={13} strokeWidth={1.85} />
@@ -1298,8 +1308,8 @@
           <button
             type="button"
             class="notch-icon-btn"
-            aria-label="설정"
-            title="설정"
+            aria-label={copy.shell.settings}
+            title={copy.shell.settings}
             onclick={() => void window.aphrodite.openOverlay('settings-modal')}
           >
             <Settings size={13} strokeWidth={1.85} />
@@ -1339,7 +1349,7 @@
       out:commandOut
       role="dialog"
       tabindex="-1"
-      aria-label="검색 및 주소 이동"
+      aria-label={copy.commandBar.placeholder}
       aria-hidden={isZeroTabStandby && !instantCommandActive && !isCommandMode ? 'true' : undefined}
       onclick={(e) => e.stopPropagation()}
       onkeydown={handleDialogKeydown}
@@ -1348,7 +1358,7 @@
         class="command-capsule"
         onsubmit={submitCommand}
         title={snapshot?.settings.searchTooltipsEnabled
-          ? `Enter 이동/검색 · ${googleAiShortcut} Google AI 모드`
+          ? `${copy.commandBar.emptyHint} · ${googleAiShortcut} ${copy.shortcuts.actions.googleAi}`
           : undefined}
       >
         <Search size={17} strokeWidth={1.8} class="command-search-icon" />
@@ -1357,8 +1367,8 @@
           bind:value={commandValue}
           type="text"
           class="command-input"
-          placeholder="검색어 또는 주소 입력"
-          aria-label="검색어 또는 주소 입력"
+          placeholder={copy.commandBar.placeholder}
+          aria-label={copy.commandBar.placeholder}
           spellcheck="false"
           autocomplete="off"
           oncompositionstart={handleStandbyInputTrigger}
@@ -1374,7 +1384,7 @@
             type="button"
             class="command-ai-hint"
             tabindex="-1"
-            title={`Google AI 모드로 검색 (${googleAiShortcut})`}
+            title={`${copy.shortcuts.actions.googleAi} (${googleAiShortcut})`}
             onclick={() => {
               if (commandValue.trim()) {
                 executeCommand(true);
@@ -1413,7 +1423,7 @@
                       <Search size={13.5} strokeWidth={1.75} />
                     </span>
                     <span class="suggestion-title">{item.query}</span>
-                    <span class="suggestion-meta">검색</span>
+                    <span class="suggestion-meta">{copy.common.searchPlaceholder}</span>
                   {:else}
                     <FaviconBadge
                       src={item.favicon}
@@ -1422,7 +1432,9 @@
                       size={16}
                     />
                     <span class="suggestion-title">{item.title}</span>
-                    <span class="suggestion-kind">{item.isActiveTab ? '현재 탭' : item.kind}</span>
+                    <span class="suggestion-kind">
+                      {item.isActiveTab ? copy.commandBar.groups.currentTab : item.kind}
+                    </span>
                     <span class="suggestion-domain">{extractDisplayDomain(item.url).domain}</span>
                   {/if}
                 </button>
@@ -1457,17 +1469,42 @@
       out:popoverOut={{ origin: 'top right' }}
       role="dialog"
       tabindex="-1"
-      aria-label="브라우저 메뉴"
+      aria-label={copy.quickSettings.title}
       onclick={(e) => e.stopPropagation()}
       onkeydown={handleDialogKeydown}
     >
+      {#if snapshot.updateStatus.phase === 'available' || snapshot.updateStatus.phase === 'downloaded'}
+        <button
+          type="button"
+          class="menu-item accent"
+          onclick={() => {
+            if (snapshot?.updateStatus.phase === 'downloaded') {
+              void window.aphrodite.installUpdate();
+            } else {
+              void window.aphrodite.openOverlay('settings-modal');
+            }
+          }}
+        >
+          <Sparkles size={14} strokeWidth={1.8} />
+          <span class="menu-label">
+            {snapshot.updateStatus.phase === 'downloaded'
+              ? copy.quickSettings.updateReady
+              : copy.quickSettings.updateAvailable}
+          </span>
+          {#if snapshot.updateStatus.latestVersion}
+            <span class="menu-shortcut tabular-nums">v{snapshot.updateStatus.latestVersion}</span>
+          {/if}
+        </button>
+        <div class="sheet-sep"></div>
+      {/if}
+
       <button
         type="button"
         class="menu-item"
         onclick={() => void window.aphrodite.openOverlay('command-new')}
       >
         <Plus size={14} strokeWidth={1.75} />
-        <span class="menu-label">새 탭</span>
+        <span class="menu-label">{copy.shell.newTab}</span>
         <span class="menu-shortcut">{snapshot.settings.shortcutBindings.newTab}</span>
       </button>
 
@@ -1477,7 +1514,7 @@
         onclick={() => void window.aphrodite.openNewWindow()}
       >
         <Plus size={14} strokeWidth={1.75} />
-        <span class="menu-label">새 창</span>
+        <span class="menu-label">{copy.shell.newWindow}</span>
         <span class="menu-shortcut">Ctrl+N</span>
       </button>
 
@@ -1487,21 +1524,21 @@
         onclick={() => void window.aphrodite.openIncognitoWindow()}
       >
         <EyeOff size={14} strokeWidth={1.75} />
-        <span class="menu-label">새 시크릿 창</span>
+        <span class="menu-label">{copy.quickSettings.newIncognito}</span>
         <span class="menu-shortcut">Ctrl+Shift+N</span>
       </button>
 
       <div class="sheet-sep"></div>
 
       <div class="menu-zoom-row">
-        <span class="menu-zoom-title">확대/축소</span>
+        <span class="menu-zoom-title">{lang === 'en' ? 'Zoom' : '확대/축소'}</span>
         <div class="zoom-controls">
           <button
             type="button"
             class="icon-pill-btn"
             disabled={!isWebTab}
-            title="축소"
-            aria-label="축소"
+            title={lang === 'en' ? 'Zoom Out' : '축소'}
+            aria-label={lang === 'en' ? 'Zoom Out' : '축소'}
             onclick={() => void window.aphrodite.setZoom('out')}
           >
             <Minus size={12} strokeWidth={1.85} />
@@ -1510,7 +1547,9 @@
             type="button"
             class="zoom-value tabular-nums"
             disabled={!isWebTab}
-            title={`${Math.round(defaultZoomFactor * 100)}%로 복원`}
+            title={lang === 'en'
+              ? `Reset to ${Math.round(defaultZoomFactor * 100)}%`
+              : `${Math.round(defaultZoomFactor * 100)}%로 복원`}
             onclick={() => void window.aphrodite.setZoom('reset')}
           >
             {Math.round((activeTab?.zoomFactor ?? defaultZoomFactor) * 100)}%
@@ -1519,8 +1558,8 @@
             type="button"
             class="icon-pill-btn"
             disabled={!isWebTab}
-            title="확대"
-            aria-label="확대"
+            title={lang === 'en' ? 'Zoom In' : '확대'}
+            aria-label={lang === 'en' ? 'Zoom In' : '확대'}
             onclick={() => void window.aphrodite.setZoom('in')}
           >
             <Plus size={12} strokeWidth={1.85} />
@@ -1528,8 +1567,12 @@
           <button
             type="button"
             class="icon-pill-btn"
-            title={snapshot.isFullscreen ? '전체화면 종료 (F11)' : '전체화면 (F11)'}
-            aria-label={snapshot.isFullscreen ? '전체화면 종료' : '전체화면'}
+            title={snapshot.isFullscreen
+              ? (lang === 'en' ? 'Exit Fullscreen (F11)' : '전체화면 종료 (F11)')
+              : (lang === 'en' ? 'Fullscreen (F11)' : '전체화면 (F11)')}
+            aria-label={snapshot.isFullscreen
+              ? (lang === 'en' ? 'Exit Fullscreen' : '전체화면 종료')
+              : (lang === 'en' ? 'Fullscreen' : '전체화면')}
             onclick={() => void window.aphrodite.toggleFullscreenWindow()}
           >
             {#if snapshot.isFullscreen}
@@ -1550,7 +1593,7 @@
           onclick={() => void window.aphrodite.toggleSiteTransparency()}
         >
           <Layers size={14} strokeWidth={1.75} />
-          <span class="menu-label">이 사이트 배경 투과</span>
+          <span class="menu-label">{copy.quickSettings.transparency}</span>
           <span class="status-pill" class:on={activeTab.isTransparentSite}>
             {activeTab.isTransparentSite ? 'ON' : 'OFF'}
           </span>
@@ -1562,7 +1605,7 @@
           onclick={() => void window.aphrodite.toggleSiteAdblock()}
         >
           <ShieldCheck size={14} strokeWidth={1.75} />
-          <span class="menu-label">이 사이트 광고 차단</span>
+          <span class="menu-label">{copy.quickSettings.adblock}</span>
           <span class="status-pill" class:on={isSiteAdblockActive}>
             {isSiteAdblockActive ? 'ON' : 'OFF'}
           </span>
@@ -1575,9 +1618,13 @@
             onclick={() => void window.aphrodite.toggleActiveBookmark()}
           >
             <Bookmark size={14} strokeWidth={1.75} />
-            <span class="menu-label">북마크 추가/해제</span>
+            <span class="menu-label">
+              {activeTab.isBookmarked ? copy.shell.bookmarkRemove : copy.shell.bookmarkAdd}
+            </span>
             <span class="status-pill" class:on={activeTab.isBookmarked}>
-              {activeTab.isBookmarked ? '저장됨' : '저장'}
+              {activeTab.isBookmarked
+                ? (lang === 'en' ? 'Saved' : '저장됨')
+                : copy.common.save}
             </span>
           </button>
         {/if}
@@ -1591,7 +1638,7 @@
           onclick={() => void window.aphrodite.openOverlay('downloads')}
         >
           <Download size={14} strokeWidth={1.75} />
-          <span class="menu-label">다운로드</span>
+          <span class="menu-label">{copy.shell.downloads}</span>
           <span class="menu-shortcut tabular-nums">{snapshot.downloads.length}</span>
         </button>
       {/if}
@@ -1604,7 +1651,7 @@
         onclick={() => void window.aphrodite.openOverlay('theme-studio')}
       >
         <Palette size={14} strokeWidth={1.75} />
-        <span class="menu-label">빠른 외관 설정</span>
+        <span class="menu-label">{copy.quickSettings.appearance}</span>
         <span class="menu-shortcut">›</span>
       </button>
 
@@ -1614,7 +1661,7 @@
         onclick={() => void window.aphrodite.openSettingsTab()}
       >
         <Settings size={14} strokeWidth={1.75} />
-        <span class="menu-label">설정</span>
+        <span class="menu-label">{copy.quickSettings.openSettings}</span>
         <span class="menu-shortcut">Ctrl+,</span>
       </button>
 
@@ -1626,7 +1673,7 @@
         onclick={() => void window.aphrodite.quitApp()}
       >
         <Power size={14} strokeWidth={1.75} />
-        <span class="menu-label">종료</span>
+        <span class="menu-label">{lang === 'en' ? 'Quit' : '종료'}</span>
       </button>
     </div>
   {/if}
@@ -1640,33 +1687,33 @@
       out:popoverOut={{ origin: 'top right' }}
       role="dialog"
       tabindex="-1"
-      aria-label="빠른 외관 설정"
+      aria-label={copy.quickSettings.appearance}
       onclick={(e) => e.stopPropagation()}
       onkeydown={handleDialogKeydown}
     >
       <div class="popover-head">
-        <span class="popover-title">빠른 외관</span>
+        <span class="popover-title">{copy.quickSettings.appearance}</span>
         <button
           type="button"
           class="text-action-btn"
           onclick={() => void window.aphrodite.openSettingsTab()}
         >
-          모든 설정
+          {copy.quickSettings.openSettings}
         </button>
       </div>
 
       <div class="cc-block">
-        <div class="cc-label">테마 모드</div>
+        <div class="cc-label">{copy.settings.rows.colorScheme.title}</div>
         <SegmentedControl
           compact
-          options={COLOR_SCHEMES}
+          options={studio.colorSchemes}
           value={theme.colorScheme}
           onchange={(id) => void window.aphrodite.updateTheme({ colorScheme: id })}
         />
       </div>
 
       <div class="cc-block">
-        <div class="cc-label">포인트 컬러</div>
+        <div class="cc-label">{copy.settings.rows.accentColor.title}</div>
         <div class="swatch-row">
           {#each ACCENT_SWATCHES as swatch (swatch.hex)}
             <button
@@ -1675,13 +1722,17 @@
               class:active={theme.accentColor.toLowerCase() === swatch.hex.toLowerCase()}
               style={`background: ${swatch.hex};`}
               title={swatch.label}
-              aria-label={`포인트 컬러 ${swatch.label}`}
+              aria-label={`${copy.settings.rows.accentColor.title} ${swatch.label}`}
               onclick={() => void window.aphrodite.updateTheme({ accentColor: swatch.hex })}
             ></button>
           {/each}
           <GlassColorPicker
             compact
-            label="직접"
+            label={copy.colorPicker.custom}
+            dialogLabel={copy.colorPicker.title}
+            svLabel={copy.colorPicker.svLabel}
+            hueLabel={copy.colorPicker.hueLabel}
+            hexLabel={copy.colorPicker.hexLabel}
             value={theme.accentColor}
             active={!ACCENT_SWATCHES.some(
               (s) => s.hex.toLowerCase() === theme.accentColor.toLowerCase()
@@ -1692,11 +1743,11 @@
       </div>
 
       <div class="cc-block">
-        <div class="cc-label">창 재질</div>
+        <div class="cc-label">{copy.settings.rows.material.title}</div>
         <div class="material-seg">
           <SegmentedControl
             compact
-            options={MATERIALS}
+            options={studio.materials}
             value={theme.material}
             onchange={(id) => void window.aphrodite.updateTheme({ material: id })}
           />
@@ -1705,7 +1756,7 @@
 
       <label class="cc-slider" class:disabled={theme.material === 'solid'}>
         <div class="cc-slider-head">
-          <span>유리 농도</span>
+          <span>{copy.settings.rows.glassOpacity.title}</span>
           <span class="tabular-nums">{Math.round(theme.glassOpacity * 100)}%</span>
         </div>
         <input
@@ -1725,30 +1776,30 @@
       <div class="sheet-sep"></div>
 
       <div class="cc-block">
-        <div class="cc-label">스크롤 상단 바</div>
+        <div class="cc-label">{copy.settings.rows.scrollTopBarMode.title}</div>
         <SegmentedControl
           compact
-          options={SCROLL_TOPBAR_MODES}
+          options={studio.scrollTopBarModes}
           value={theme.scrollTopBarMode}
           onchange={(id) => void window.aphrodite.updateTheme({ scrollTopBarMode: id })}
         />
       </div>
 
       <div class="cc-block">
-        <div class="cc-label">새 탭 버튼 위치</div>
+        <div class="cc-label">{copy.settings.rows.dockNewTabPosition.title}</div>
         <SegmentedControl
           compact
-          options={DOCK_NEWTAB_POSITIONS}
+          options={studio.dockNewTabPositions}
           value={theme.dockNewTabPosition ?? 'top'}
           onchange={(id) => void window.aphrodite.updateTheme({ dockNewTabPosition: id })}
         />
       </div>
 
       <div class="cc-block">
-        <div class="cc-label">사이드바 위치</div>
+        <div class="cc-label">{copy.settings.rows.sidebarPosition.title}</div>
         <SegmentedControl
           compact
-          options={SIDEBAR_POSITIONS}
+          options={studio.sidebarPositions}
           value={theme.sidebarPosition}
           onchange={(id) => void window.aphrodite.updateTheme({ sidebarPosition: id })}
         />
@@ -1765,23 +1816,23 @@
       out:popoverOut={{ origin: 'top right' }}
       role="dialog"
       tabindex="-1"
-      aria-label="다운로드"
+      aria-label={copy.downloads.title}
       onclick={(e) => e.stopPropagation()}
       onkeydown={handleDialogKeydown}
     >
       <div class="popover-head">
-        <span class="popover-title">다운로드</span>
+        <span class="popover-title">{copy.downloads.title}</span>
         <button
           type="button"
           class="text-action-btn"
           onclick={() => void window.aphrodite.clearCompletedDownloads()}
         >
-          완료 비우기
+          {copy.downloads.clearDone}
         </button>
       </div>
 
       {#if snapshot.downloads.length === 0}
-        <div class="empty-state">최근 다운로드가 없습니다.</div>
+        <div class="empty-state">{copy.downloads.empty}</div>
       {:else}
         <div class="download-list thin-scroll">
           {#each snapshot.downloads as dl (dl.id)}
@@ -1795,11 +1846,11 @@
                       ? ` / ${formatBytes(dl.totalBytes)} (${Math.round((dl.receivedBytes / dl.totalBytes) * 100)}%)`
                       : ''}
                   {:else if dl.state === 'completed'}
-                    완료 · {formatBytes(dl.totalBytes || dl.receivedBytes)}
+                    {copy.downloads.completed} · {formatBytes(dl.totalBytes || dl.receivedBytes)}
                   {:else if dl.state === 'cancelled'}
-                    취소됨
+                    {copy.downloads.cancelled}
                   {:else}
-                    중단됨
+                    {copy.downloads.interrupted}
                   {/if}
                 </div>
                 {#if dl.state === 'progressing' && dl.totalBytes > 0}
@@ -1816,8 +1867,8 @@
                   <button
                     type="button"
                     class="icon-pill-btn"
-                    title="취소"
-                    aria-label="다운로드 취소"
+                    title={copy.downloads.cancel}
+                    aria-label={copy.downloads.cancel}
                     onclick={() => void window.aphrodite.cancelDownload(dl.id)}
                   >
                     <X size={12} />
@@ -1826,8 +1877,8 @@
                   <button
                     type="button"
                     class="icon-pill-btn"
-                    title="폴더 열기"
-                    aria-label="폴더 열기"
+                    title={copy.downloads.showInFolder}
+                    aria-label={copy.downloads.showInFolder}
                     onclick={() => void window.aphrodite.showDownloadInFolder(dl.id)}
                   >
                     <FolderOpen size={12} />
@@ -1850,7 +1901,7 @@
       out:popoverOut={{ origin: 'top right' }}
       role="dialog"
       tabindex="-1"
-      aria-label="비밀번호 저장"
+      aria-label={copy.passwordPrompt.title}
       onclick={(e) => e.stopPropagation()}
       onkeydown={handleDialogKeydown}
     >
@@ -1859,7 +1910,7 @@
           <KeyRound size={15} strokeWidth={1.75} />
         </span>
         <div class="pw-copy">
-          <div class="dialog-title">비밀번호를 저장할까요?</div>
+          <div class="dialog-title">{copy.passwordPrompt.title}</div>
           <div class="dialog-sub">{pendingPwPrompt.origin} · {pendingPwPrompt.username}</div>
         </div>
       </div>
@@ -1869,14 +1920,14 @@
           class="action-pill"
           onclick={() => void window.aphrodite.resolvePasswordPrompt(false)}
         >
-          저장 안 함
+          {copy.passwordPrompt.neverButton}
         </button>
         <button
           type="button"
           class="action-pill primary"
           onclick={() => void window.aphrodite.resolvePasswordPrompt(true)}
         >
-          저장
+          {copy.passwordPrompt.saveButton}
         </button>
       </div>
     </div>
@@ -1891,7 +1942,7 @@
       out:popoverOut={{ origin: 'top left' }}
       role="listbox"
       tabindex="-1"
-      aria-label="저장된 로그인 선택"
+      aria-label={copy.autofillPicker.title}
       onclick={(e) => e.stopPropagation()}
       onkeydown={handleDialogKeydown}
     >
@@ -1918,19 +1969,21 @@
         out:modalOut
         role="dialog"
         tabindex="-1"
-        aria-label="하드웨어 장치 연결"
+        aria-label={copy.devicePicker.title}
         onclick={(e) => e.stopPropagation()}
         onkeydown={handleDialogKeydown}
       >
         <div class="device-head">
-          <div class="dialog-title">{pendingDevice.deviceType.toUpperCase()} 장치 연결 요청</div>
+          <div class="dialog-title">
+            {copy.devicePicker.kinds[pendingDevice.deviceType]} — {copy.devicePicker.title}
+          </div>
           <div class="dialog-sub">{pendingDevice.origin}</div>
         </div>
 
         <div class="device-list thin-scroll">
           {#if pendingDevice.devices.length === 0}
             <div class="empty-state">
-              연결 가능한 장치를 찾고 있습니다. 케이블 연결 상태를 확인해 주세요.
+              {copy.devicePicker.noDevices}
             </div>
           {:else}
             {#each pendingDevice.devices as dev (dev.id)}
@@ -1962,7 +2015,7 @@
             onclick={() =>
               void window.aphrodite.resolveDevicePicker(pendingDevice.requestId, null)}
           >
-            취소
+            {copy.devicePicker.cancelButton}
           </button>
           <button
             type="button"
@@ -1975,7 +2028,7 @@
                 selectedDeviceId
               )}
           >
-            연결
+            {copy.devicePicker.allowButton}
           </button>
         </div>
       </div>
@@ -2775,6 +2828,16 @@
 
   .menu-item:hover {
     background: var(--fill-2);
+  }
+
+  .menu-item.accent {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 550;
+  }
+
+  .menu-item.accent:hover {
+    background: color-mix(in srgb, var(--accent) 24%, transparent);
   }
 
   .menu-item.danger {

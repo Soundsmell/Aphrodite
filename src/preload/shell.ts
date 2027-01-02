@@ -144,7 +144,11 @@ const api: AphroditeAPI = {
   toggleFullscreenWindow: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_TOGGLE_FULLSCREEN),
   closeWindow: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_CLOSE),
   relaunchApp: () => ipcRenderer.invoke(IPC_CHANNELS.APP_RELAUNCH),
-  quitApp: () => ipcRenderer.invoke(IPC_CHANNELS.APP_QUIT)
+  quitApp: () => ipcRenderer.invoke(IPC_CHANNELS.APP_QUIT),
+
+  checkForUpdates: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_CHECK),
+  downloadUpdate: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_DOWNLOAD),
+  installUpdate: () => ipcRenderer.invoke(IPC_CHANNELS.UPDATE_INSTALL)
 };
 
 contextBridge.exposeInMainWorld('aphrodite', api);

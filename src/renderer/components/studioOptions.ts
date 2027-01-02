@@ -1,6 +1,9 @@
+import { getUiCopy } from '@shared/i18n';
 import type {
+  AppLanguage,
   CommandDropdownDirection,
   CommandSuggestionOrder,
+  ResolvedLanguage,
   SearchEngine
 } from '@shared/types/settings';
 import type {
@@ -87,6 +90,75 @@ export const SEARCH_ENGINES: { id: SearchEngine; label: string }[] = [
   { id: 'duckduckgo', label: 'DuckDuckGo' },
   { id: 'custom', label: '직접 입력' }
 ];
+
+export interface LocalizedStudioOptions {
+  colorSchemes: { id: ColorScheme; label: string }[];
+  materials: { id: BackdropMaterial; label: string }[];
+  scrollTopBarModes: { id: ScrollTopBarMode; label: string }[];
+  commandDirections: { id: CommandDropdownDirection; label: string }[];
+  commandOrders: { id: CommandSuggestionOrder; label: string }[];
+  dockNewTabPositions: Array<{ id: DockNewTabPosition; label: string }>;
+  sidebarModes: { id: SidebarMode; label: string }[];
+  sidebarPositions: { id: SidebarPosition; label: string }[];
+  uiDensities: { id: UiDensity; label: string }[];
+  clockFormats: { id: '24h' | '12h'; label: string }[];
+  searchEngines: { id: SearchEngine; label: string }[];
+  languageOptions: { id: AppLanguage; label: string }[];
+}
+
+export function getStudioOptions(lang: ResolvedLanguage): LocalizedStudioOptions {
+  const { studioOptions } = getUiCopy(lang);
+  return {
+    colorSchemes: (['system', 'light', 'dark'] as const).map((id) => ({
+      id,
+      label: studioOptions.colorSchemes[id]
+    })),
+    materials: (['acrylic', 'mica', 'tabbed', 'solid'] as const).map((id) => ({
+      id,
+      label: studioOptions.materials[id]
+    })),
+    scrollTopBarModes: (['dynamic-pill', 'fixed'] as const).map((id) => ({
+      id,
+      label: studioOptions.scrollTopBarModes[id]
+    })),
+    commandDirections: (['down', 'up'] as const).map((id) => ({
+      id,
+      label: studioOptions.commandDirections[id]
+    })),
+    commandOrders: (['autocomplete-first', 'sites-first'] as const).map((id) => ({
+      id,
+      label: studioOptions.commandOrders[id]
+    })),
+    dockNewTabPositions: (['top', 'bottom'] as const).map((id) => ({
+      id,
+      label: studioOptions.dockNewTabPositions[id]
+    })),
+    sidebarModes: (['expanded', 'compact'] as const).map((id) => ({
+      id,
+      label: studioOptions.sidebarModes[id]
+    })),
+    sidebarPositions: (['left', 'right'] as const).map((id) => ({
+      id,
+      label: studioOptions.sidebarPositions[id]
+    })),
+    uiDensities: (['compact', 'comfortable'] as const).map((id) => ({
+      id,
+      label: studioOptions.uiDensities[id]
+    })),
+    clockFormats: (['24h', '12h'] as const).map((id) => ({
+      id,
+      label: studioOptions.clockFormats[id]
+    })),
+    searchEngines: (['google', 'naver', 'duckduckgo', 'custom'] as const).map((id) => ({
+      id,
+      label: studioOptions.searchEngines[id]
+    })),
+    languageOptions: (['system', 'ko', 'en'] as const).map((id) => ({
+      id,
+      label: studioOptions.languageOptions[id]
+    }))
+  };
+}
 
 const DEFAULT_ACCENT_HEX = '#0a84ff';
 const ACCENT_FG_DARK = '#08111f';

@@ -402,6 +402,7 @@
   .glass-select-menu {
     position: fixed;
     z-index: 950;
+    pointer-events: auto;
     max-width: min(320px, calc(100vw - 16px));
     padding: 5px;
     border-radius: 12px;

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { app, dialog, ipcMain, Menu, net, type IpcMainInvokeEvent } from 'electron';
+import { getUiCopy, resolveAppLanguage } from '@shared/i18n';
 import { IPC_CHANNELS } from '@shared/ipc/channels';
 import type {
   BookmarkDraft,
@@ -190,64 +191,67 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     const tab = inst.tabManager.getTabState(tabId);
     if (!tab) return;
     const settings = ctx.stateStore.getSettings();
+    const copy = getUiCopy(resolveAppLanguage(settings.language, app.getLocale()));
     const isInternal = isInternalSettingsUrl(tab.url);
     const isActive = inst.tabManager.getActiveTabId() === tabId;
     const template: Electron.MenuItemConstructorOptions[] = isInternal
       ? [
           {
-            label: '탭 닫기',
+            label: copy.nativeMenus.tab.closeTab,
             click: () => void inst.tabManager.closeTab(tabId)
           }
         ]
       : [
           {
-            label: tab.isEssential ? '상단 고정 해제' : '상단 고정에 추가',
+            label: tab.isEssential
+              ? copy.nativeMenus.tab.unpinEssential
+              : copy.nativeMenus.tab.pinEssential,
             click: () => inst.tabManager.togglePinEssential(tabId)
           },
           {
-            label: '이 사이트 배경 투과',
+            label: copy.nativeMenus.tab.siteTransparency,
             type: 'checkbox',
             checked: tab.isTransparentSite,
             click: () => void inst.tabManager.toggleSiteTransparencyForTab(tabId)
           },
           {
-            label: '이 사이트 광고 차단',
+            label: copy.nativeMenus.tab.siteAdblock,
             type: 'checkbox',
             enabled: settings.adblockEnabled,
             checked: settings.adblockEnabled && !tab.isAdblockWhitelisted,
             click: () => inst.tabManager.toggleSiteAdblockForTab(tabId)
           },
           {
-            label: '이 탭 절전',
+            label: copy.nativeMenus.tab.sleepTab,
             enabled: !isActive && !tab.isSleeping && !tab.isAudioPlaying,
             click: () => inst.tabManager.sleepTab(tabId)
           },
           { type: 'separator' },
           {
-            label: '주소 복사',
+            label: copy.nativeMenus.tab.copyUrl,
             click: () => inst.tabManager.copyTabUrl(tabId)
           },
           {
-            label: '탭 복제',
+            label: copy.nativeMenus.tab.duplicateTab,
             click: () => void inst.tabManager.duplicateTab(tabId)
           },
           { type: 'separator' },
           {
-            label: tab.isMuted ? '음소거 해제' : '탭 음소거',
+            label: tab.isMuted ? copy.nativeMenus.tab.unmuteTab : copy.nativeMenus.tab.muteTab,
             enabled: !tab.isSleeping,
             click: () => inst.tabManager.toggleMuteTab(tabId)
           },
           {
-            label: '다른 탭 모두 닫기',
+            label: copy.nativeMenus.tab.closeOtherTabs,
             click: () => void inst.tabManager.closeOtherTabs(tabId)
           },
           {
-            label: '아래 탭 모두 닫기',
+            label: copy.nativeMenus.tab.closeTabsBelow,
             click: () => void inst.tabManager.closeTabsToRight(tabId)
           },
           { type: 'separator' },
           {
-            label: '최근 닫은 탭',
+            label: copy.nativeMenus.tab.recentlyClosed,
             enabled: inst.tabManager.getClosedTabCount() > 0,
             submenu: inst.tabManager.getClosedTabs().map((entry) => ({
               label: (entry.title || entry.url).slice(0, 64),
@@ -255,14 +259,14 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
             }))
           },
           {
-            label: '닫은 탭 다시 열기',
+            label: copy.nativeMenus.tab.reopenClosedTab,
             accelerator: settings.shortcutBindings.reopenClosedTab,
             enabled: inst.tabManager.getClosedTabCount() > 0,
             click: () => void inst.tabManager.reopenClosedTab()
           },
           { type: 'separator' },
           {
-            label: '탭 닫기',
+            label: copy.nativeMenus.tab.closeTab,
             click: () => void inst.tabManager.closeTab(tabId)
           }
         ];
@@ -282,9 +286,12 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     if (typeof essentialId !== 'string') return;
     const item = ctx.stateStore.getEssentials().find((e) => e.id === essentialId);
     if (!item) return;
+    const copy = getUiCopy(
+      resolveAppLanguage(ctx.stateStore.getSettings().language, app.getLocale())
+    );
     Menu.buildFromTemplate([
       {
-        label: '열기',
+        label: copy.nativeMenus.essential.open,
         click: () => {
           void inst.tabManager.openEssential(item).then(() => {
             if (!inst.windowManager.win.isDestroyed() && inst.overlayMode !== 'none') {
@@ -294,7 +301,7 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
         }
       },
       {
-        label: '상단 고정 해제',
+        label: copy.nativeMenus.essential.unpin,
         click: () => inst.tabManager.removeEssentialById(essentialId)
       }
     ]).popup({ window: inst.windowManager.win });
@@ -371,10 +378,15 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
   handleTrusted(IPC_CHANNELS.SETTINGS_UPDATE, (_inst, _e, partial: unknown) => {
     if (!partial || typeof partial !== 'object') return;
     const typedPartial = partial as Partial<BrowserSettings>;
-    const previousDefaultZoom = ctx.stateStore.getSettings().defaultZoomFactor;
-    ctx.stateStore.updateSettings(typedPartial);
+    const previous = ctx.stateStore.getSettings();
+    const previousDefaultZoom = previous.defaultZoomFactor;
+    const previousLanguage = previous.language;
+    const updated = ctx.stateStore.updateSettings(typedPartial);
     ctx.sitePermissionManager.handleSettingsUpdated(typedPartial);
     ctx.blockerService.syncSettings();
+    if ('language' in typedPartial && updated.language !== previousLanguage) {
+      ctx.applyAcceptLanguage();
+    }
     if ('defaultZoomFactor' in typedPartial) {
       for (const item of ctx.instances.values()) {
         item.tabManager.syncDefaultZoom(previousDefaultZoom);
@@ -569,10 +581,13 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
   });
 
   handleTrusted(IPC_CHANNELS.BOOKMARK_EXPORT_HTML, async (inst) => {
+    const copy = getUiCopy(
+      resolveAppLanguage(ctx.stateStore.getSettings().language, app.getLocale())
+    );
     const res = await dialog.showSaveDialog(inst.windowManager.win, {
-      title: '북마크 HTML 내보내기',
+      title: copy.nativeMenus.dialogs.exportBookmarksTitle,
       defaultPath: 'aphrodite-bookmarks.html',
-      filters: [{ name: 'HTML 북마크', extensions: ['html', 'htm'] }]
+      filters: [{ name: copy.nativeMenus.dialogs.htmlBookmarksFilter, extensions: ['html', 'htm'] }]
     });
     if (res.canceled || !res.filePath) return false;
     try {
@@ -584,10 +599,13 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
   });
 
   handleTrusted(IPC_CHANNELS.BOOKMARK_IMPORT_HTML, async (inst) => {
+    const copy = getUiCopy(
+      resolveAppLanguage(ctx.stateStore.getSettings().language, app.getLocale())
+    );
     const res = await dialog.showOpenDialog(inst.windowManager.win, {
-      title: '북마크 HTML 가져오기',
+      title: copy.nativeMenus.dialogs.importBookmarksTitle,
       properties: ['openFile'],
-      filters: [{ name: 'HTML 북마크', extensions: ['html', 'htm'] }]
+      filters: [{ name: copy.nativeMenus.dialogs.htmlBookmarksFilter, extensions: ['html', 'htm'] }]
     });
     if (res.canceled || res.filePaths.length === 0) return 0;
     try {
@@ -690,10 +708,13 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
   });
 
   handleTrusted(IPC_CHANNELS.BACKUP_EXPORT, async (inst) => {
+    const copy = getUiCopy(
+      resolveAppLanguage(ctx.stateStore.getSettings().language, app.getLocale())
+    );
     const res = await dialog.showSaveDialog(inst.windowManager.win, {
-      title: 'Aphrodite 로컬 설정 백업 내보내기',
+      title: copy.nativeMenus.dialogs.exportBackupTitle,
       defaultPath: 'aphrodite-backup.json',
-      filters: [{ name: 'Aphrodite Backup JSON', extensions: ['json'] }]
+      filters: [{ name: copy.nativeMenus.dialogs.backupFilter, extensions: ['json'] }]
     });
     if (res.canceled || !res.filePath) return false;
     try {
@@ -705,10 +726,13 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
   });
 
   handleTrusted(IPC_CHANNELS.BACKUP_IMPORT, async (inst) => {
+    const copy = getUiCopy(
+      resolveAppLanguage(ctx.stateStore.getSettings().language, app.getLocale())
+    );
     const res = await dialog.showOpenDialog(inst.windowManager.win, {
-      title: 'Aphrodite 로컬 설정 백업 복원',
+      title: copy.nativeMenus.dialogs.importBackupTitle,
       properties: ['openFile'],
-      filters: [{ name: 'Aphrodite Backup JSON', extensions: ['json'] }]
+      filters: [{ name: copy.nativeMenus.dialogs.backupFilter, extensions: ['json'] }]
     });
     if (res.canceled || res.filePaths.length === 0) return false;
     try {
@@ -720,6 +744,7 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
       if (ok) {
         ctx.sitePermissionManager.handleSettingsUpdated(ctx.stateStore.getSettings());
         ctx.blockerService.syncSettings();
+        ctx.applyAcceptLanguage();
         ctx.syncAllWindowsAppearance();
         for (const item of ctx.instances.values()) {
           item.tabManager.syncBookmarkFlags();
@@ -760,6 +785,10 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
   handleTrusted(IPC_CHANNELS.APP_QUIT, () => {
     app.quit();
   });
+
+  handleTrusted(IPC_CHANNELS.UPDATE_CHECK, () => ctx.updateService.checkForUpdates());
+  handleTrusted(IPC_CHANNELS.UPDATE_DOWNLOAD, () => ctx.updateService.downloadUpdate());
+  handleTrusted(IPC_CHANNELS.UPDATE_INSTALL, () => ctx.updateService.installUpdate());
 
   const resolveScriptletsForEvent = (
     sender: Electron.WebContents | undefined,

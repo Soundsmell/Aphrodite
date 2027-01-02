@@ -1,8 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { app, nativeTheme, session } from 'electron';
+import { getAcceptLanguageForLocale, resolveAppLanguage } from '@shared/i18n';
 import { IPC_CHANNELS } from '@shared/ipc/channels';
-import type { BrowserSnapshot, OverlayMode, SnapshotAudience } from '@shared/types/settings';
+import type {
+  BrowserSnapshot,
+  OverlayMode,
+  ResolvedLanguage,
+  SnapshotAudience
+} from '@shared/types/settings';
 import { extractLaunchUrlFromArgv, isInternalSettingsUrl } from '@shared/utils/url';
 import { WINDOWS_CHROME_UA } from '@shared/utils/userAgent';
 import { BlockerService } from './adblock/BlockerService';
@@ -19,6 +25,7 @@ import { TabManager } from './tabs/TabManager';
 import { TabSleeper } from './tabs/TabSleeper';
 import { TransparencyStore } from './theme/TransparencyStore';
 import type { AppCoordinatorContext, BrowserInstance } from './types';
+import { UpdateService } from './updater/UpdateService';
 import { ViewCoordinator } from './window/ViewCoordinator';
 import { WindowManager } from './window/WindowManager';
 
@@ -68,6 +75,7 @@ if (!gotLock) {
   let siteDataManager!: SiteDataManager;
   let sitePermissionManager!: SitePermissionManager;
   let downloadManager!: DownloadManager;
+  let updateService!: UpdateService;
   let tabSleeper!: TabSleeper;
   let lastTabAppearanceKey = '';
   let disposeIpcHandlers: (() => void) | null = null;
@@ -83,6 +91,24 @@ if (!gotLock) {
     if (scheme === 'dark') return true;
     if (scheme === 'light') return false;
     return nativeTheme.shouldUseDarkColors;
+  }
+
+  function resolveCurrentLanguage(): ResolvedLanguage {
+    return resolveAppLanguage(stateStore.getSettings().language, app.getLocale());
+  }
+
+  function applyAcceptLanguageToSession(targetSession: Electron.Session): void {
+    const acceptLang = getAcceptLanguageForLocale(resolveCurrentLanguage());
+    targetSession.setUserAgent(WINDOWS_CHROME_UA, acceptLang);
+  }
+
+  function applyAcceptLanguage(): void {
+    applyAcceptLanguageToSession(session.defaultSession);
+    for (const inst of instances.values()) {
+      if (inst.isIncognito) {
+        applyAcceptLanguageToSession(inst.browserSession);
+      }
+    }
   }
 
   function getAllTabUrls(wcId: number): string | undefined {
@@ -273,6 +299,8 @@ if (!gotLock) {
               candidates: inst.pendingAutofill.candidates
             }
           : null,
+      resolvedLanguage: resolveCurrentLanguage(),
+      updateStatus: updateService.getStatus(),
       systemInfo: isFull
         ? {
             appVersion: app.getVersion(),
@@ -446,6 +474,7 @@ if (!gotLock) {
       : session.defaultSession;
 
     if (isIncognito) {
+      applyAcceptLanguageToSession(browserSession);
       WidevineService.configureSession(browserSession, sitePermissionManager);
       blockerService.attachToSession(browserSession);
       downloadManager.attachToSession(browserSession, sessionTag);
@@ -642,6 +671,7 @@ if (!gotLock) {
     }
     pendingBroadcastTimers.clear();
     tabSleeper?.dispose();
+    updateService?.dispose();
     blockerService?.dispose();
     downloadManager?.dispose();
     webDeviceBridge?.dispose();
@@ -653,6 +683,12 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     stateStore = new LocalStateStore();
+    applyAcceptLanguageToSession(session.defaultSession);
+    updateService = new UpdateService(
+      () => stateStore.getSettings().autoCheckUpdates,
+      () => broadcastAllInstances(),
+      isSmokeTest
+    );
     siteDataManager = new SiteDataManager();
     sitePermissionManager = new SitePermissionManager(
       stateStore,
@@ -750,6 +786,7 @@ if (!gotLock) {
       siteDataManager,
       sitePermissionManager,
       downloadManager,
+      updateService,
       getAllTabUrls,
       isAnyUiWebContents,
       resolveInstanceByWebviewWc,
@@ -757,6 +794,7 @@ if (!gotLock) {
       broadcastToInstance,
       broadcastAllInstances,
       syncAllWindowsAppearance,
+      applyAcceptLanguage,
       setOverlayMode,
       cycleSidebarMode,
       createBrowserInstance
@@ -781,6 +819,7 @@ if (!gotLock) {
     void WidevineService.initializeComponentsAsync(() => broadcastAllInstances());
     void blockerService.loadCachedEngineAsync();
     void extensionManager.initialize(true);
+    updateService.startBackgroundChecks();
 
     const launchUrl = extractLaunchUrlFromArgv(process.argv);
     if (launchUrl) {

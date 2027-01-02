@@ -4,6 +4,30 @@ import { DEFAULT_THEME, type SidebarMode, type ThemeConfig } from './theme';
 export type SearchEngine = 'google' | 'naver' | 'duckduckgo' | 'custom';
 export type ClockFormat = '24h' | '12h';
 export type AnimationPreset = 'gentle' | 'balanced' | 'snappy';
+export type AppLanguage = 'system' | 'ko' | 'en';
+export type ResolvedLanguage = 'ko' | 'en';
+
+export type UpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'up-to-date'
+  | 'downloading'
+  | 'downloaded'
+  | 'error';
+
+export interface UpdateStatus {
+  phase: UpdatePhase;
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseName: string | null;
+  releaseNotes: string | null;
+  releaseUrl: string | null;
+  downloadedBytes: number;
+  totalBytes: number;
+  errorMessage: string | null;
+  checkedAt: number | null;
+}
 
 export const SHORTCUT_ACTIONS = [
   'newTab',
@@ -181,6 +205,8 @@ export interface PendingAutofillPopup {
 }
 
 export interface BrowserSettings {
+  language: AppLanguage;
+  autoCheckUpdates: boolean;
   essentialsEnabled: boolean;
   sidebarMode: SidebarMode;
   searchEngine: SearchEngine;
@@ -249,31 +275,18 @@ export interface BrowserSnapshot {
   savedCredentials: PasswordCredentialMeta[];
   pendingPasswordPrompt: PendingPasswordPrompt | null;
   pendingAutofill: PendingAutofillPopup | null;
+  resolvedLanguage: ResolvedLanguage;
+  updateStatus: UpdateStatus;
   systemInfo: SystemRuntimeInfo;
 }
 
-export const DEFAULT_ESSENTIALS: EssentialItem[] = [
-  {
-    id: 'ess-youtube',
-    url: 'https://www.youtube.com',
-    title: 'YouTube',
-    favicon: 'https://icons.duckduckgo.com/ip3/youtube.com.ico'
-  },
-  {
-    id: 'ess-laftel',
-    url: 'https://laftel.net',
-    title: '라프텔',
-    favicon: 'https://icons.duckduckgo.com/ip3/laftel.net.ico'
-  },
-  {
-    id: 'ess-github',
-    url: 'https://github.com',
-    title: 'GitHub',
-    favicon: 'https://github.githubassets.com/favicons/favicon-dark.svg'
-  }
-];
+export const LEGACY_DEFAULT_ESSENTIAL_IDS = ['ess-youtube', 'ess-laftel', 'ess-github'] as const;
+
+export const DEFAULT_ESSENTIALS: EssentialItem[] = [];
 
 export const DEFAULT_SETTINGS: BrowserSettings = {
+  language: 'system',
+  autoCheckUpdates: true,
   essentialsEnabled: true,
   sidebarMode: 'expanded',
   searchEngine: 'google',

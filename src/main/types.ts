@@ -13,6 +13,7 @@ import type { SiteDataManager } from './privacy/SiteDataManager';
 import type { SitePermissionManager } from './privacy/SitePermissionManager';
 import type { LocalStateStore } from './storage/LocalStateStore';
 import type { TabManager } from './tabs/TabManager';
+import type { UpdateService } from './updater/UpdateService';
 import type { ViewCoordinator } from './window/ViewCoordinator';
 import type { WindowManager } from './window/WindowManager';
 
@@ -43,6 +44,7 @@ export interface AppCoordinatorContext {
   siteDataManager: SiteDataManager;
   sitePermissionManager: SitePermissionManager;
   downloadManager: DownloadManager;
+  updateService: UpdateService;
   getAllTabUrls: (wcId: number) => string | undefined;
   isAnyUiWebContents: (wcId: number) => boolean;
   resolveInstanceByWebviewWc: (wcId: number) => BrowserInstance | null;
@@ -50,6 +52,7 @@ export interface AppCoordinatorContext {
   broadcastToInstance: (inst: BrowserInstance) => void;
   broadcastAllInstances: () => void;
   syncAllWindowsAppearance: () => void;
+  applyAcceptLanguage: () => void;
   setOverlayMode: (inst: BrowserInstance, next: OverlayMode) => void;
   cycleSidebarMode: (inst: BrowserInstance) => void;
   createBrowserInstance: (isIncognito: boolean) => Promise<BrowserInstance>;

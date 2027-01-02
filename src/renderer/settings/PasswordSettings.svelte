@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Check, ChevronLeft, ChevronRight, Copy, Eye, EyeOff, Trash2 } from 'lucide-svelte';
+  import { getUiCopy } from '@shared/i18n';
   import type { BrowserSnapshot, PasswordCredentialMeta } from '@shared/types/settings';
   import { extractDisplayDomain } from '@shared/utils/url';
   import FaviconBadge from '../components/FaviconBadge.svelte';
@@ -12,6 +13,9 @@
   }
 
   let { snapshot }: { snapshot: BrowserSnapshot } = $props();
+
+  const lang = $derived(snapshot.resolvedLanguage ?? 'ko');
+  const copy = $derived(getUiCopy(lang));
 
   let selectedSiteOrigin = $state<string | null>(null);
   let revealedPasswords = $state<Record<string, string>>({});
@@ -86,7 +90,8 @@
       await navigator.clipboard.writeText(credential.username);
       markCopied(`user:${credential.id}`);
     } catch {
-      passwordMessage = '아이디를 복사하지 못했습니다.';
+      passwordMessage =
+        lang === 'en' ? 'Could not copy username.' : '아이디를 복사하지 못했습니다.';
     }
   }
 
@@ -99,7 +104,8 @@
         await navigator.clipboard.writeText(existing);
         markCopied(`pw:${credentialId}`);
       } catch {
-        passwordMessage = '비밀번호를 복사하지 못했습니다.';
+        passwordMessage =
+          lang === 'en' ? 'Could not copy password.' : '비밀번호를 복사하지 못했습니다.';
       }
       return;
     }
@@ -110,7 +116,10 @@
       const password = await window.aphrodite.revealSavedCredential(credentialId);
       if (sessionId !== revealSessionId) return;
       if (!password) {
-        passwordMessage = '이 Windows 계정으로 비밀번호를 복호화하지 못했습니다.';
+        passwordMessage =
+          lang === 'en'
+            ? 'Could not decrypt password with this Windows account.'
+            : '이 Windows 계정으로 비밀번호를 복호화하지 못했습니다.';
         return;
       }
       await navigator.clipboard.writeText(password);
@@ -118,7 +127,10 @@
       markCopied(`pw:${credentialId}`);
     } catch {
       if (sessionId !== revealSessionId) return;
-      passwordMessage = '비밀번호를 불러오지 못했습니다. 다시 시도해 주세요.';
+      passwordMessage =
+        lang === 'en'
+          ? 'Could not load password. Please try again.'
+          : '비밀번호를 불러오지 못했습니다. 다시 시도해 주세요.';
     } finally {
       if (revealingId === credentialId) {
         revealingId = null;
@@ -152,7 +164,10 @@
       const password = await window.aphrodite.revealSavedCredential(credentialId);
       if (sessionId !== revealSessionId) return;
       if (!password) {
-        passwordMessage = '이 Windows 계정으로 비밀번호를 복호화하지 못했습니다.';
+        passwordMessage =
+          lang === 'en'
+            ? 'Could not decrypt password with this Windows account.'
+            : '이 Windows 계정으로 비밀번호를 복호화하지 못했습니다.';
         return;
       }
       revealedPasswords = { ...revealedPasswords, [credentialId]: password };
@@ -160,7 +175,10 @@
       passwordRevealTimers.set(credentialId, timer);
     } catch {
       if (sessionId !== revealSessionId) return;
-      passwordMessage = '비밀번호를 불러오지 못했습니다. 다시 시도해 주세요.';
+      passwordMessage =
+        lang === 'en'
+          ? 'Could not load password. Please try again.'
+          : '비밀번호를 불러오지 못했습니다. 다시 시도해 주세요.';
     } finally {
       if (revealingId === credentialId) {
         revealingId = null;
@@ -185,19 +203,19 @@
 </script>
 
 <div class="password-settings sp-stack">
-  <div class="sp-section-title">자동 저장</div>
+  <div class="sp-section-title">{lang === 'en' ? 'Auto Save' : '자동 저장'}</div>
   <section class="sp-group">
     <div class="sp-row">
       <div class="sp-copy">
-        <div class="sp-title">로그인 시 비밀번호 저장 제안</div>
-        <div class="sp-desc">저장한 비밀번호는 Windows DPAPI로 암호화되어 이 기기에만 보관됩니다.</div>
+        <div class="sp-title">{copy.passwords.savePromptTitle}</div>
+        <div class="sp-desc">{copy.passwords.savePromptDescription}</div>
       </div>
       <button
         type="button"
         class="sp-switch"
         role="switch"
         aria-checked={snapshot.settings.passwordSavePromptEnabled}
-        aria-label="비밀번호 저장 제안 전환"
+        aria-label={copy.passwords.savePromptTitle}
         onclick={() =>
           window.aphrodite.updateSettings({
             passwordSavePromptEnabled: !snapshot.settings.passwordSavePromptEnabled
@@ -207,14 +225,21 @@
   </section>
 
   {#if selectedSite}
-    <div class="sp-section-title">저장된 계정</div>
-    <section class="sp-group site-detail" aria-label={`${selectedSite.domain}에 저장된 계정`}>
+    <div class="sp-section-title">{lang === 'en' ? 'Saved Accounts' : '저장된 계정'}</div>
+    <section
+      class="sp-group site-detail"
+      aria-label={lang === 'en' ? `Saved accounts for ${selectedSite.domain}` : `${selectedSite.domain}에 저장된 계정`}
+    >
       <div class="detail-top-bar">
         <button type="button" class="back-button" onclick={showSiteList}>
           <ChevronLeft size={14} strokeWidth={1.85} />
-          저장된 사이트
+          {copy.passwords.savedHeading}
         </button>
-        <span class="sp-badge neutral tabular-nums">계정 {selectedSite.credentials.length}개</span>
+        <span class="sp-badge neutral tabular-nums">
+          {lang === 'en'
+            ? `${selectedSite.credentials.length} accounts`
+            : `계정 ${selectedSite.credentials.length}개`}
+        </span>
       </div>
 
       <div class="site-detail-heading">
@@ -235,12 +260,12 @@
         {#each selectedSite.credentials as credential, index (credential.id)}
           <article class="account-card">
             <div class="account-card-heading tabular-nums">
-              <span>계정 {index + 1}</span>
+              <span>{lang === 'en' ? `Account ${index + 1}` : `계정 ${index + 1}`}</span>
               <button
                 type="button"
                 class="sp-icon-btn danger delete-button"
-                title="이 계정 삭제"
-                aria-label={`${credential.username} 계정 삭제`}
+                title={copy.passwords.deleteButton}
+                aria-label={`${credential.username} ${copy.passwords.deleteButton}`}
                 onclick={() => deleteCredential(credential.id)}
               >
                 <Trash2 size={13} strokeWidth={1.75} />
@@ -248,14 +273,14 @@
             </div>
 
             <div class="credential-field">
-              <span class="field-label">아이디</span>
+              <span class="field-label">{copy.passwordPrompt.usernameLabel}</span>
               <div class="password-value-row">
                 <div class="field-value username-value">{credential.username}</div>
                 <button
                   type="button"
                   class="sp-icon-btn copy-button"
-                  title={copiedKeys[`user:${credential.id}`] ? '복사됨' : '아이디 복사'}
-                  aria-label={`${credential.username} 아이디 복사`}
+                  title={copiedKeys[`user:${credential.id}`] ? copy.passwords.copied : copy.passwords.copy}
+                  aria-label={`${credential.username} ${copy.passwords.copy}`}
                   onclick={() => copyUsername(credential)}
                 >
                   {#if copiedKeys[`user:${credential.id}`]}
@@ -268,7 +293,7 @@
             </div>
 
             <div class="credential-field">
-              <span class="field-label">비밀번호</span>
+              <span class="field-label">{lang === 'en' ? 'Password' : '비밀번호'}</span>
               <div class="password-value-row">
                 <code class:masked={!revealedPasswords[credential.id]} class="field-value saved-password">
                   {revealedPasswords[credential.id] ?? '••••••••••••'}
@@ -277,8 +302,8 @@
                   type="button"
                   class="sp-icon-btn copy-button"
                   disabled={revealingId !== null && revealingId !== credential.id}
-                  title={copiedKeys[`pw:${credential.id}`] ? '복사됨' : '비밀번호 복사'}
-                  aria-label={`${credential.username} 비밀번호 복사`}
+                  title={copiedKeys[`pw:${credential.id}`] ? copy.passwords.copied : copy.passwords.copy}
+                  aria-label={`${credential.username} ${copy.passwords.copy}`}
                   onclick={() => copyPassword(credential.id)}
                 >
                   {#if copiedKeys[`pw:${credential.id}`]}
@@ -291,15 +316,17 @@
                   type="button"
                   class="sp-btn reveal-button"
                   disabled={revealingId !== null && revealingId !== credential.id}
-                  title={revealedPasswords[credential.id] ? '비밀번호 숨기기' : '비밀번호를 30초 동안 표시'}
+                  title={revealedPasswords[credential.id] ? copy.passwords.hide : copy.passwords.reveal}
                   onclick={() => togglePasswordVisibility(credential.id)}
                 >
                   {#if revealedPasswords[credential.id]}
                     <EyeOff size={13} strokeWidth={1.75} />
-                    숨기기
+                    {copy.passwords.hide}
                   {:else}
                     <Eye size={13} strokeWidth={1.75} />
-                    {revealingId === credential.id ? '확인 중' : '표시'}
+                    {revealingId === credential.id
+                      ? (lang === 'en' ? 'Checking' : '확인 중')
+                      : copy.passwords.reveal}
                   {/if}
                 </button>
               </div>
@@ -309,25 +336,31 @@
       </div>
 
       <div class="security-note">
-        표시한 비밀번호는 30초 후 자동으로 숨겨집니다. 사이트 목록으로 돌아가거나 창이 포커스를 잃어도 즉시 숨겨집니다.
+        {lang === 'en'
+          ? 'Revealed passwords automatically hide after 30 seconds, when returning to the site list, or when the window loses focus.'
+          : '표시한 비밀번호는 30초 후 자동으로 숨겨집니다. 사이트 목록으로 돌아가거나 창이 포커스를 잃어도 즉시 숨겨집니다.'}
       </div>
     </section>
   {:else}
-    <div class="sp-section-title">저장된 로그인</div>
-    <section class="sp-group" aria-label="저장된 사이트 목록">
+    <div class="sp-section-title">{copy.passwords.savedHeading}</div>
+    <section class="sp-group" aria-label={copy.passwords.savedHeading}>
       <div class="sp-row">
         <div class="sp-copy">
-          <div class="sp-title">저장된 사이트</div>
-          <div class="sp-desc">사이트를 선택하면 그곳에 저장한 아이디와 비밀번호를 확인할 수 있습니다.</div>
+          <div class="sp-title">{copy.passwords.savedHeading}</div>
+          <div class="sp-desc">{copy.passwords.savedSubtitle}</div>
         </div>
         {#if snapshot.savedCredentials.length > 0}
-          <span class="sp-badge neutral tabular-nums">계정 {snapshot.savedCredentials.length}개</span>
+          <span class="sp-badge neutral tabular-nums">
+            {lang === 'en'
+              ? `${snapshot.savedCredentials.length} accounts`
+              : `계정 ${snapshot.savedCredentials.length}개`}
+          </span>
         {/if}
       </div>
 
       {#if sites.length === 0}
         <div class="group-empty">
-          저장된 로그인이 없습니다. 사이트에서 로그인한 후 비밀번호를 저장해 보세요.
+          {copy.passwords.empty}
         </div>
       {:else}
         <div class="site-list">
@@ -336,14 +369,20 @@
               type="button"
               class="site-row"
               onclick={() => openSite(site.origin)}
-              aria-label={`${site.domain} 계정 ${site.credentials.length}개 보기`}
+              aria-label={lang === 'en'
+                ? `View ${site.credentials.length} accounts for ${site.domain}`
+                : `${site.domain} 계정 ${site.credentials.length}개 보기`}
             >
               <span class="site-icon">
                 <FaviconBadge url={site.origin} title={site.domain} size={16} />
               </span>
               <span class="site-row-copy">
                 <span class="site-name">{site.domain}</span>
-                <span class="sp-desc tabular-nums">저장된 계정 {site.credentials.length}개</span>
+                <span class="sp-desc tabular-nums">
+                  {lang === 'en'
+                    ? `${site.credentials.length} saved accounts`
+                    : `저장된 계정 ${site.credentials.length}개`}
+                </span>
               </span>
               <span class="site-chevron" aria-hidden="true">
                 <ChevronRight size={15} strokeWidth={1.7} />

@@ -13,6 +13,7 @@
     SlidersHorizontal,
     Star
   } from 'lucide-svelte';
+  import { getUiCopy } from '@shared/i18n';
   import { DEFAULT_SHORTCUT_BINDINGS, type BrowserSnapshot } from '@shared/types/settings';
   import {
     extractDisplayDomain,
@@ -148,6 +149,8 @@
   });
 
   const tabs = $derived(snapshot?.tabs ?? []);
+  const lang = $derived(snapshot?.resolvedLanguage ?? 'ko');
+  const copy = $derived(getUiCopy(lang));
   const hasTabs = $derived(tabs.length > 0);
   const activeTab = $derived(tabs.find((t) => t.id === snapshot?.activeTabId) ?? null);
   const domainInfo = $derived(extractDisplayDomain(activeTab?.url ?? ''));
@@ -290,7 +293,7 @@
   });
 
   const dateString = $derived(
-    now.toLocaleDateString('ko-KR', {
+    now.toLocaleDateString(lang === 'ko' ? 'ko-KR' : 'en-US', {
       month: 'long',
       day: 'numeric',
       weekday: 'long'
@@ -333,8 +336,8 @@
         <button
           type="button"
           class="icon-btn"
-          title="뒤로"
-          aria-label="뒤로"
+          title={copy.shell.back}
+          aria-label={copy.shell.back}
           disabled={!activeTab?.canGoBack}
           onclick={() => window.aphrodite.goBack()}
         >
@@ -343,8 +346,8 @@
         <button
           type="button"
           class="icon-btn"
-          title="앞으로"
-          aria-label="앞으로"
+          title={copy.shell.forward}
+          aria-label={copy.shell.forward}
           disabled={!activeTab?.canGoForward}
           onclick={() => window.aphrodite.goForward()}
         >
@@ -356,7 +359,7 @@
     <!-- Center macOS Safari Smart Search Field -->
     <div class="top-center">
       {#if snapshot?.isIncognito}
-        <span class="incognito-pill">시크릿</span>
+        <span class="incognito-pill">{copy.shell.incognitoBadge}</span>
       {/if}
       <div class="address-capsule no-drag" class:quiet={!hasTabs}>
         {#if activeTab}
@@ -367,11 +370,11 @@
               class:shield-off={isWebTab && !isSiteAdblockActive}
               disabled={!isWebTab}
               title={!isWebTab
-                ? '내부 페이지'
+                ? (lang === 'en' ? 'Internal Page' : '내부 페이지')
                 : isSiteAdblockActive
-                  ? '이 사이트 광고 차단 켜짐'
-                  : '이 사이트 광고 차단 꺼짐'}
-              aria-label={isSiteAdblockActive ? '광고 차단 켜짐' : '광고 차단 꺼짐'}
+                  ? copy.shell.adblockActive
+                  : copy.shell.adblockPaused}
+              aria-label={isSiteAdblockActive ? copy.shell.adblockActive : copy.shell.adblockPaused}
               onclick={() => window.aphrodite.toggleSiteAdblock()}
             >
               <ShieldCheck size={13} strokeWidth={1.8} />
@@ -381,7 +384,7 @@
           <button
             type="button"
             class="capsule-main-trigger"
-            title={`${activeTab.url} · 주소 이동 (${addressBarShortcut})`}
+            title={`${activeTab.url} (${addressBarShortcut})`}
             data-address-capsule
             onclick={() => window.aphrodite.openOverlay('command-edit')}
           >
@@ -402,8 +405,8 @@
                 class="capsule-action"
                 class:bookmarked={activeTab.isBookmarked}
                 disabled={!isWebTab}
-                title={activeTab.isBookmarked ? '북마크 해제' : '북마크 추가'}
-                aria-label={activeTab.isBookmarked ? '북마크 해제' : '북마크 추가'}
+                title={activeTab.isBookmarked ? copy.shell.bookmarkRemove : copy.shell.bookmarkAdd}
+                aria-label={activeTab.isBookmarked ? copy.shell.bookmarkRemove : copy.shell.bookmarkAdd}
                 onclick={() => window.aphrodite.toggleActiveBookmark()}
               >
                 <Star
@@ -418,9 +421,11 @@
               class="capsule-action"
               class:is-loading={Boolean(activeTab.isLoading)}
               title={activeTab.isLoading
-                ? `로딩 ${loadingPercent}% · 클릭하여 중지`
-                : '새로고침'}
-              aria-label={activeTab.isLoading ? '로딩 중지' : '새로고침'}
+                ? (lang === 'en'
+                    ? `Loading ${loadingPercent}% · Click to stop`
+                    : `로딩 ${loadingPercent}% · 클릭하여 중지`)
+                : copy.shell.reload}
+              aria-label={activeTab.isLoading ? (lang === 'en' ? 'Stop loading' : '로딩 중지') : copy.shell.reload}
               onclick={reloadActiveTab}
             >
               <RotateCw size={12.5} strokeWidth={1.85} />
@@ -439,14 +444,14 @@
           <button
             type="button"
             class="capsule-main-trigger quiet"
-            title={`새 탭 주소 입력 (${newTabShortcut})`}
+            title={`${copy.shell.newTab} (${newTabShortcut})`}
             data-address-capsule
             onclick={() => window.aphrodite.openOverlay('command-new')}
           >
             <span class="capsule-icon" aria-hidden="true">
               <Search size={12} strokeWidth={1.9} />
             </span>
-            <span class="capsule-label">검색어 또는 주소 입력</span>
+            <span class="capsule-label">{copy.shell.addressPlaceholder}</span>
           </button>
           <kbd class="capsule-shortcut" aria-hidden="true">{newTabShortcut}</kbd>
         {/if}
@@ -459,7 +464,9 @@
         <button
           type="button"
           class="zoom-pill tabular-nums"
-          title={`배율 초기화 (${Math.round(defaultZoomFactor * 100)}%)`}
+          title={lang === 'en'
+            ? `Reset zoom (${Math.round(defaultZoomFactor * 100)}%)`
+            : `배율 초기화 (${Math.round(defaultZoomFactor * 100)}%)`}
           onclick={() => window.aphrodite.setZoom('reset')}
         >
           {Math.round(activeTab.zoomFactor * 100)}%
@@ -492,21 +499,21 @@
       <button
         type="button"
         class="icon-btn"
-        title="다운로드"
-        aria-label="다운로드"
+        title={copy.shell.downloads}
+        aria-label={copy.shell.downloads}
         onclick={() => window.aphrodite.openOverlay('downloads')}
       >
         <Download size={15} strokeWidth={1.65} />
         {#if hasActiveDownload}
-          <span class="active-dot" aria-label="다운로드 진행 중"></span>
+          <span class="active-dot" aria-label={copy.downloads.progressing}></span>
         {/if}
       </button>
 
       <button
         type="button"
         class="icon-btn"
-        title="테마 및 화면"
-        aria-label="테마 및 화면"
+        title={copy.quickSettings.appearance}
+        aria-label={copy.quickSettings.appearance}
         onclick={() => window.aphrodite.openOverlay('theme-studio')}
       >
         <SlidersHorizontal size={15} strokeWidth={1.65} />
@@ -515,8 +522,8 @@
       <button
         type="button"
         class="icon-btn"
-        title="설정"
-        aria-label="설정"
+        title={copy.shell.settings}
+        aria-label={copy.shell.settings}
         onclick={() => window.aphrodite.openOverlay('settings-modal')}
       >
         <Settings size={15} strokeWidth={1.65} />
@@ -526,8 +533,8 @@
         <button
           type="button"
           class="caption-btn"
-          title="최소화"
-          aria-label="최소화"
+          title={copy.shell.minimize}
+          aria-label={copy.shell.minimize}
           onclick={() => window.aphrodite.minimizeWindow()}
         >
           <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
@@ -537,8 +544,8 @@
         <button
           type="button"
           class="caption-btn"
-          title={snapshot?.isMaximized ? '이전 크기로' : '최대화'}
-          aria-label={snapshot?.isMaximized ? '이전 크기로' : '최대화'}
+          title={snapshot?.isMaximized ? copy.shell.restore : copy.shell.maximize}
+          aria-label={snapshot?.isMaximized ? copy.shell.restore : copy.shell.maximize}
           onclick={() => window.aphrodite.toggleMaximizeWindow()}
         >
           {#if snapshot?.isMaximized}
@@ -555,8 +562,8 @@
         <button
           type="button"
           class="caption-btn close"
-          title="닫기"
-          aria-label="닫기"
+          title={copy.shell.closeWindow}
+          aria-label={copy.shell.closeWindow}
           onclick={() => window.aphrodite.closeWindow()}
         >
           <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">

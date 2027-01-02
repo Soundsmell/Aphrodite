@@ -61,13 +61,23 @@ jobs:
           }
           $lines | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ascii
 
+      - name: Extract Release Notes
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $releaseDate = Get-Date -Format 'yyyy-MM-dd'
+          "RELEASE_DATE=$releaseDate" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          node scripts/extract-release-notes.mjs "${{ github.ref_name }}" "dist/RELEASE_NOTES.md"
+
       - name: Upload Release Assets
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          name: "Release build - ${{ github.ref_name }} (${{ env.RELEASE_DATE }})"
+          body_path: dist/RELEASE_NOTES.md
           files: |
             dist/Aphrodite-Setup-*.exe
             dist/*.blockmap
             dist/SHA256SUMS.txt
           draft: false
-          generate_release_notes: true
+          generate_release_notes: false

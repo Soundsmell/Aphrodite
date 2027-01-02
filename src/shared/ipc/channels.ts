@@ -4,7 +4,8 @@ import type {
   BrowserSnapshot,
   CookieSiteInfo,
   HistoryRange,
-  OverlayMode
+  OverlayMode,
+  UpdateStatus
 } from '../types/settings';
 import type { EssentialItem } from '../types/tab';
 import type { SidebarMode, ThemeConfig } from '../types/theme';
@@ -107,7 +108,11 @@ export const IPC_CHANNELS = {
   WINDOW_TOGGLE_FULLSCREEN: 'aphrodite:window:toggle-fullscreen',
   WINDOW_CLOSE: 'aphrodite:window:close',
   APP_RELAUNCH: 'aphrodite:app:relaunch',
-  APP_QUIT: 'aphrodite:app:quit'
+  APP_QUIT: 'aphrodite:app:quit',
+
+  UPDATE_CHECK: 'aphrodite:update:check',
+  UPDATE_DOWNLOAD: 'aphrodite:update:download',
+  UPDATE_INSTALL: 'aphrodite:update:install'
 } as const;
 
 export interface AphroditeAPI {
@@ -203,4 +208,8 @@ export interface AphroditeAPI {
   closeWindow: () => Promise<void>;
   relaunchApp: () => Promise<void>;
   quitApp: () => Promise<void>;
+
+  checkForUpdates: () => Promise<UpdateStatus>;
+  downloadUpdate: () => Promise<UpdateStatus>;
+  installUpdate: () => Promise<boolean>;
 }

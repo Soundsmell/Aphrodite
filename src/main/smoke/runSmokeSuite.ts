@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import { join } from 'node:path';
 import { app, safeStorage } from 'electron';
+import { DEFAULT_ESSENTIALS } from '@shared/types/settings';
 import { DEFAULT_THEME } from '@shared/types/theme';
 import { LocalStateStore } from '../storage/LocalStateStore';
 import type { AppCoordinatorContext, BrowserInstance } from '../types';
@@ -439,8 +441,89 @@ async function startSmokeFixtureServer(): Promise<{
     ]
   ]);
 
+  const dummyInstallerBytes = Buffer.from('APHRODITE_SMOKE_INSTALLER_PAYLOAD_V9999');
+  const dummyInstallerSha256 = createHash('sha256').update(dummyInstallerBytes).digest('hex');
+  const tamperedInstallerBytes = Buffer.from('APHRODITE_SMOKE_INSTALLER_PAYLOAD_V99910');
+
+  let boundPort = 0;
   const server = http.createServer((req, res) => {
     const reqPath = (req.url ?? '/').split('?')[0];
+    if (reqPath === '/updater/Aphrodite-Setup-99.9.9.exe') {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(dummyInstallerBytes.byteLength)
+      });
+      res.end(dummyInstallerBytes);
+      return;
+    }
+    if (reqPath === '/updater/Aphrodite-Setup-99.9.10.exe') {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(tamperedInstallerBytes.byteLength)
+      });
+      res.end(tamperedInstallerBytes);
+      return;
+    }
+    if (reqPath === '/updater/SHA256SUMS.txt') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(`${dummyInstallerSha256}  Aphrodite-Setup-99.9.9.exe\n`);
+      return;
+    }
+    if (reqPath === '/updater/SHA256SUMS-tampered.txt') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(`${'0'.repeat(64)}  Aphrodite-Setup-99.9.10.exe\n`);
+      return;
+    }
+    if (reqPath === '/updater/latest.json') {
+      const origin = `http://127.0.0.1:${boundPort}`;
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          tag_name: 'v99.9.9',
+          name: 'Release build - v99.9.9',
+          body: 'Test release',
+          html_url: `${origin}/updater/release-99.9.9`,
+          assets: [
+            {
+              name: 'Aphrodite-Setup-99.9.9.exe',
+              browser_download_url: `${origin}/updater/Aphrodite-Setup-99.9.9.exe`,
+              size: dummyInstallerBytes.byteLength
+            },
+            {
+              name: 'SHA256SUMS.txt',
+              browser_download_url: `${origin}/updater/SHA256SUMS.txt`,
+              size: 128
+            }
+          ]
+        })
+      );
+      return;
+    }
+    if (reqPath === '/updater/latest-tampered.json') {
+      const origin = `http://127.0.0.1:${boundPort}`;
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          tag_name: 'v99.9.10',
+          name: 'Release build - v99.9.10',
+          body: 'Tampered test release',
+          html_url: `${origin}/updater/release-99.9.10`,
+          assets: [
+            {
+              name: 'Aphrodite-Setup-99.9.10.exe',
+              browser_download_url: `${origin}/updater/Aphrodite-Setup-99.9.10.exe`,
+              size: tamperedInstallerBytes.byteLength
+            },
+            {
+              name: 'SHA256SUMS.txt',
+              browser_download_url: `${origin}/updater/SHA256SUMS-tampered.txt`,
+              size: 128
+            }
+          ]
+        })
+      );
+      return;
+    }
     const body = pages.get(reqPath) ?? designHtml;
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(body);
@@ -449,6 +532,7 @@ async function startSmokeFixtureServer(): Promise<{
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const addr = server.address();
   const port = typeof addr === 'object' && addr ? addr.port : 0;
+  boundPort = port;
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     close: () =>
@@ -679,7 +763,7 @@ export async function runSmokeSuite(
       migratedSettings.theme.dockNewTabPosition === 'top' &&
       migratedSettings.theme.scrollTopBarMode === 'fixed' &&
       Math.abs(migratedSettings.theme.glassOpacity - 0.62) < 0.01 &&
-      persistedAfterMig.uiMigrationVersion === 6 &&
+      (persistedAfterMig.uiMigrationVersion ?? 0) >= 6 &&
       persistedAfterMig.theme?.material === 'acrylic' &&
       persistedAfterMig.theme?.scrollTopBarMode === 'fixed' &&
       persistedAfterMig.theme?.dockNewTabPosition === 'top' &&
@@ -853,6 +937,7 @@ export async function runSmokeSuite(
   // Complete onboarding so subsequent checks run in normal state
   ctx.stateStore.updateSettings({ onboardingCompleted: true });
   ctx.broadcastAllInstances();
+  await waitForPaint(80);
 
   // 0b. Verify snapshot.isWindowFocused boolean & unfocused dark charcoal fallback on .shell-root
   const windowFocusedDiag = (await shellWc.executeJavaScript(`(async () => {
@@ -861,14 +946,20 @@ export async function runSmokeSuite(
     const root = document.querySelector('.shell-root');
     if (!root) return { hasFocusedBool, bg: '', ok: false };
     const prev = root.getAttribute('data-window-focused');
-    root.setAttribute('data-window-focused', 'false');
-    await new Promise((r) => setTimeout(r, 240));
-    const bg = getComputedStyle(root).backgroundColor;
-    const m = bg.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
-    const r = m ? Number(m[1]) : 999;
-    const g = m ? Number(m[2]) : 999;
-    const b = m ? Number(m[3]) : 999;
-    const a = m ? (m[4] !== undefined ? Number(m[4]) : 1) : 0;
+    let bg = '';
+    let r = 999, g = 999, b = 999, a = 0;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      root.setAttribute('data-window-focused', 'false');
+      await new Promise((res) => setTimeout(res, 260));
+      if (root.getAttribute('data-window-focused') !== 'false') continue;
+      bg = getComputedStyle(root).backgroundColor;
+      const m = bg.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
+      r = m ? Number(m[1]) : 999;
+      g = m ? Number(m[2]) : 999;
+      b = m ? Number(m[3]) : 999;
+      a = m ? (m[4] !== undefined ? Number(m[4]) : 1) : 0;
+      if (a >= 0.95 && r <= 25 && g <= 25 && b <= 25) break;
+    }
     if (prev !== null) root.setAttribute('data-window-focused', prev);
     else root.removeAttribute('data-window-focused');
     return {
@@ -2333,9 +2424,9 @@ export async function runSmokeSuite(
     1500
   );
 
-  // Verify 북마크 · 기록 GlassSelect triggers on both tabs
+  // Verify 라이브러리 GlassSelect triggers on both tabs
   await ovWc.executeJavaScript(`(() => {
-    Array.from(document.querySelectorAll('.nav-item')).find((el) => el.textContent?.includes('북마크'))?.click();
+    Array.from(document.querySelectorAll('.nav-item')).find((el) => el.textContent?.includes('라이브러리'))?.click();
   })()`);
   const libraryBookmarksUiOk = await waitForCondition(
     async () =>
@@ -2350,7 +2441,7 @@ export async function runSmokeSuite(
     1500
   );
   await ovWc.executeJavaScript(`(() => {
-    Array.from(document.querySelectorAll('.library-settings .sp-tabs button')).find((el) => el.textContent?.includes('기록'))?.click();
+    Array.from(document.querySelectorAll('.library-settings .sp-tabs button')).find((el) => el.textContent?.includes('방문 기록'))?.click();
   })()`);
   const libraryHistoryUiOk = await waitForCondition(
     async () =>
@@ -2442,46 +2533,46 @@ export async function runSmokeSuite(
     1500
   );
   await ovWc.executeJavaScript(
-    'document.querySelector("[aria-label=\\"입력 힌트 툴팁 표시 전환\\"]")?.click()'
+    'document.querySelector("[aria-label=\\"검색 힌트 표시\\"]")?.click()'
   );
   const tooltipsToggledOff = await waitForCondition(
     async () =>
       Boolean(
         !ctx.stateStore.getSettings().searchTooltipsEnabled &&
           (await ovWc.executeJavaScript(
-            'document.querySelector("[aria-label=\\"입력 힌트 툴팁 표시 전환\\"]")?.getAttribute("aria-checked") === "false"'
+            'document.querySelector("[aria-label=\\"검색 힌트 표시\\"]")?.getAttribute("aria-checked") === "false"'
           ))
       ),
     1500
   );
   await ovWc.executeJavaScript(
-    'document.querySelector("[aria-label=\\"입력 힌트 툴팁 표시 전환\\"]")?.click()'
+    'document.querySelector("[aria-label=\\"검색 힌트 표시\\"]")?.click()'
   );
   const tooltipsRestored = await waitForCondition(
     async () =>
       Boolean(
         ctx.stateStore.getSettings().searchTooltipsEnabled &&
           (await ovWc.executeJavaScript(
-            'document.querySelector("[aria-label=\\"입력 힌트 툴팁 표시 전환\\"]")?.getAttribute("aria-checked") === "true"'
+            'document.querySelector("[aria-label=\\"검색 힌트 표시\\"]")?.getAttribute("aria-checked") === "true"'
           ))
       ),
     1500
   );
   const searchTooltipsOk = searchSectionOk && tooltipsToggledOff && tooltipsRestored;
 
-  // Dropdown Portal Regression Check (00:10 Video Bug): 주소창 표시 형식 GlassSelect
+  // Dropdown Portal Regression Check (00:10 Video Bug): 주소 표시 형식 GlassSelect
   const prevAddressBarFormat = ctx.stateStore.getSettings().addressBarFormat;
   const sidebarLeftBeforeDropdown = (await ovWc.executeJavaScript(
     'document.querySelector(".modal-sidebar")?.getBoundingClientRect().left ?? -1'
   )) as number;
   await ovWc.executeJavaScript(
-    'document.querySelector(\'[aria-label="주소창 표시 형식"]\')?.click()'
+    'document.querySelector(\'[aria-label="주소 표시 형식"]\')?.click()'
   );
   await waitForPaint(180);
   const dropdownAlignDiag = (await ovWc.executeJavaScript(`(() => {
     const modal = document.querySelector('.settings-modal');
     const sidebar = document.querySelector('.modal-sidebar');
-    const trigger = document.querySelector('[aria-label="주소창 표시 형식"]');
+    const trigger = document.querySelector('[aria-label="주소 표시 형식"]');
     const menu = document.querySelector('.glass-select-menu');
     if (!modal || !sidebar || !trigger || !menu) {
       return { found: false, hasModal: Boolean(modal), hasSidebar: Boolean(sidebar), hasTrigger: Boolean(trigger), hasMenu: Boolean(menu) };
@@ -2551,7 +2642,7 @@ export async function runSmokeSuite(
           'document.querySelectorAll(".glass-select-trigger").length'
         ),
         tooltipBtn: await ovWc.executeJavaScript(
-          'Boolean(document.querySelector("[aria-label=\\"입력 힌트 툴팁 표시 전환\\"]"))'
+          'Boolean(document.querySelector("[aria-label=\\"검색 힌트 표시\\"]"))'
         ),
         currentValue: ctx.stateStore.getSettings().searchTooltipsEnabled
       };
@@ -2664,6 +2755,166 @@ export async function runSmokeSuite(
     return shellAccent === previousAccent.toLowerCase();
   }, 1500);
   const accentSyncOk = accentAppliedOk && accentRestoredOk;
+
+  // Step 3.1: Real Click Regression Test for GlassSelect inside SettingsModal (search engine -> Naver)
+  await ovWc.executeJavaScript(`(() => {
+    Array.from(document.querySelectorAll('.nav-item')).find((el) => el.textContent?.trim() === '검색')?.click();
+  })()`);
+  await waitForCondition(
+    async () =>
+      Boolean(
+        await ovWc.executeJavaScript(
+          'Boolean(document.querySelector(".sp-group .glass-select-trigger"))'
+        )
+      ),
+    1500
+  );
+  await ovWc.executeJavaScript(`(() => {
+    const trigger = document.querySelector('.sp-group .glass-select-trigger');
+    if (!trigger) return;
+    trigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerId: 1 }));
+    trigger.click();
+  })()`);
+  await waitForPaint(240);
+  const glassSelectHitDiag = (await ovWc.executeJavaScript(`(() => {
+    const menu = document.querySelector('.glass-select-menu');
+    if (!menu) return { opened: false };
+    const inPortal = Boolean(menu.closest('[data-portal-root]'));
+    const pointerEvents = getComputedStyle(menu).pointerEvents;
+    const naverOpt = Array.from(menu.querySelectorAll('.glass-select-option')).find((el) =>
+      el.textContent?.toLowerCase().includes('naver') || el.textContent?.includes('네이버')
+    );
+    if (!naverOpt) return { opened: true, inPortal, pointerEvents, hasNaver: false };
+    const rect = naverOpt.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const hitEl = document.elementFromPoint(cx, cy);
+    const hitIsNaver = Boolean(hitEl && (hitEl === naverOpt || naverOpt.contains(hitEl)));
+    const hitInsideModal = Boolean(hitEl?.closest('.settings-modal'));
+    if (hitEl) {
+      hitEl.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: cx, clientY: cy, pointerId: 1 }));
+      hitEl.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: cx, clientY: cy }));
+    }
+    return { opened: true, inPortal, pointerEvents, hasNaver: true, hitIsNaver, hitInsideModal };
+  })()`)) as {
+    opened: boolean;
+    inPortal?: boolean;
+    pointerEvents?: string;
+    hasNaver?: boolean;
+    hitIsNaver?: boolean;
+    hitInsideModal?: boolean;
+  };
+  const glassSelectUpdatedOk = await waitForCondition(
+    () =>
+      ctx.stateStore.getSettings().searchEngine === 'naver' &&
+      mainInst.overlayMode === 'settings-modal',
+    1500
+  );
+  const glassSelectRealClickOk = Boolean(
+    glassSelectHitDiag.opened &&
+      glassSelectHitDiag.inPortal &&
+      glassSelectHitDiag.pointerEvents === 'auto' &&
+      glassSelectHitDiag.hasNaver &&
+      glassSelectHitDiag.hitIsNaver &&
+      !glassSelectHitDiag.hitInsideModal &&
+      glassSelectUpdatedOk
+  );
+  ctx.stateStore.updateSettings({ searchEngine: 'google' });
+  ctx.broadcastAllInstances();
+
+  // Step 3.2: Real Pointer Regression Test for GlassColorPicker inside SettingsModal
+  await ovWc.executeJavaScript(`(() => {
+    Array.from(document.querySelectorAll('.nav-item')).find((el) => el.textContent?.trim() === '외관')?.click();
+  })()`);
+  await waitForCondition(
+    async () =>
+      Boolean(await ovWc.executeJavaScript('Boolean(document.querySelector(".color-trigger"))')),
+    1500
+  );
+  await ovWc.executeJavaScript('document.querySelector(".color-trigger")?.click()');
+  await waitForPaint(240);
+  const colorPickerDiag = (await ovWc.executeJavaScript(`(() => {
+    const pop = document.querySelector('.glass-color-popover');
+    if (!pop) return { opened: false };
+    const pointerEvents = getComputedStyle(pop).pointerEvents;
+    const svPad = pop.querySelector('.sv-pad');
+    if (!svPad) return { opened: true, pointerEvents, hasSvPad: false };
+    const rect = svPad.getBoundingClientRect();
+    const cx = rect.left + rect.width * 0.25;
+    const cy = rect.top + rect.height * 0.5;
+    const hitEl = document.elementFromPoint(cx, cy);
+    const hitIsSvPad = Boolean(hitEl && (hitEl === svPad || svPad.contains(hitEl)));
+    if (hitEl) {
+      hitEl.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: cx, clientY: cy, pointerId: 1 }));
+      hitEl.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: cx, clientY: cy, pointerId: 1 }));
+    }
+    return { opened: true, pointerEvents, hasSvPad: true, hitIsSvPad };
+  })()`)) as {
+    opened: boolean;
+    pointerEvents?: string;
+    hasSvPad?: boolean;
+    hitIsSvPad?: boolean;
+  };
+  const colorPickerChangedOk = await waitForCondition(
+    () =>
+      ctx.stateStore.getSettings().theme.accentColor.toLowerCase() !== '#0a84ff' &&
+      mainInst.overlayMode === 'settings-modal',
+    1500
+  );
+  const glassColorPickerRealPointerOk = Boolean(
+    colorPickerDiag.opened &&
+      colorPickerDiag.pointerEvents === 'auto' &&
+      colorPickerDiag.hasSvPad &&
+      colorPickerDiag.hitIsSvPad &&
+      colorPickerChangedOk
+  );
+  await ovWc.executeJavaScript('window.aphrodite.updateTheme({ accentColor: "#0a84ff" })');
+
+  // Step 3.4: Language Switching Test ('en' -> 'ko' -> restore)
+  const prevLanguage = ctx.stateStore.getSettings().language;
+  ctx.stateStore.updateSettings({ language: 'en' });
+  ctx.broadcastAllInstances();
+  const enLanguageOk = await waitForCondition(async () => {
+    const state = (await ovWc.executeJavaScript('window.aphrodite.getSnapshot()')) as {
+      resolvedLanguage?: string;
+    };
+    const navTexts = (await ovWc.executeJavaScript(
+      'Array.from(document.querySelectorAll(".nav-item")).map((el) => el.textContent?.trim())'
+    )) as string[];
+    const heading = (await ovWc.executeJavaScript(
+      'document.querySelector(".section-heading")?.textContent?.trim()'
+    )) as string | undefined;
+    return Boolean(
+      state.resolvedLanguage === 'en' &&
+        navTexts.includes('General') &&
+        navTexts.includes('Search') &&
+        navTexts.includes('Appearance') &&
+        heading === 'Appearance & Glass'
+    );
+  }, 1500);
+  ctx.stateStore.updateSettings({ language: 'ko' });
+  ctx.broadcastAllInstances();
+  const koLanguageOk = await waitForCondition(async () => {
+    const state = (await ovWc.executeJavaScript('window.aphrodite.getSnapshot()')) as {
+      resolvedLanguage?: string;
+    };
+    const navTexts = (await ovWc.executeJavaScript(
+      'Array.from(document.querySelectorAll(".nav-item")).map((el) => el.textContent?.trim())'
+    )) as string[];
+    const heading = (await ovWc.executeJavaScript(
+      'document.querySelector(".section-heading")?.textContent?.trim()'
+    )) as string | undefined;
+    return Boolean(
+      state.resolvedLanguage === 'ko' &&
+        navTexts.includes('일반') &&
+        navTexts.includes('검색') &&
+        navTexts.includes('외관') &&
+        heading === '외관 및 유리 재질'
+    );
+  }, 1500);
+  ctx.stateStore.updateSettings({ language: prevLanguage });
+  ctx.broadcastAllInstances();
+  const languageSwitchingOk = enLanguageOk && koLanguageOk;
 
   ctx.setOverlayMode(mainInst, 'none');
 
@@ -3134,6 +3385,69 @@ export async function runSmokeSuite(
     })()`)
   );
 
+  // Step 3.3: Real Click Regression Test for Pinned Essential in dockView
+  for (const t of [...mainInst.tabManager.getTabs()]) {
+    await mainInst.tabManager.closeTab(t.id);
+  }
+  const defaultEssentialsEmptyOk =
+    DEFAULT_ESSENTIALS.length === 0 && ctx.stateStore.getEssentials().length === 0;
+  const linearEssentialUrl = `${fixtureServer.baseUrl}/linear`;
+  ctx.stateStore.setEssentials([
+    {
+      id: 'smoke-essential-linear',
+      url: linearEssentialUrl,
+      title: 'Linear',
+      favicon: ''
+    }
+  ]);
+  ctx.broadcastAllInstances();
+  const essentialRenderedOk = await waitForCondition(
+    async () =>
+      Boolean(
+        await dockWc.executeJavaScript(
+          'Boolean(document.querySelector(".dock-essentials [data-dock-item]"))'
+        )
+      ),
+    1500
+  );
+  await dockWc.executeJavaScript(
+    'document.querySelector(".dock-essentials [data-dock-item]")?.click()'
+  );
+  const essentialTabNavigatedOk = await waitForCondition(() => {
+    const active = mainInst.tabManager.getActiveTab();
+    const wc = active ? mainInst.tabManager.getTabWebContents(active.state.id) : null;
+    return Boolean(
+      active &&
+        (active.state.url.startsWith(linearEssentialUrl) ||
+          wc?.getURL().startsWith(linearEssentialUrl))
+    );
+  }, 2500);
+  const essentialRealClickOk =
+    defaultEssentialsEmptyOk && essentialRenderedOk && essentialTabNavigatedOk;
+  const openedEssentialTabId = mainInst.tabManager.getActiveTabId();
+  if (openedEssentialTabId && essentialTabNavigatedOk) {
+    await mainInst.tabManager.closeTab(openedEssentialTabId);
+  }
+  ctx.stateStore.setEssentials([]);
+  ctx.broadcastAllInstances();
+
+  // Step 3.5: Auto-Updater Check + SHA-256 Verified Download Test
+  ctx.updateService.setFeedUrlForTest(`${fixtureServer.baseUrl}/updater/latest.json`);
+  const updateCheckStatus = await ctx.updateService.checkForUpdates();
+  const updateDownloadStatus = await ctx.updateService.downloadUpdate();
+  ctx.updateService.setFeedUrlForTest(`${fixtureServer.baseUrl}/updater/latest-tampered.json`);
+  const tamperedCheckStatus = await ctx.updateService.checkForUpdates();
+  const tamperedDownloadStatus = await ctx.updateService.downloadUpdate();
+  ctx.updateService.setFeedUrlForTest(null);
+  const autoUpdaterOk = Boolean(
+    updateCheckStatus.phase === 'available' &&
+      updateCheckStatus.latestVersion === '99.9.9' &&
+      updateDownloadStatus.phase === 'downloaded' &&
+      tamperedCheckStatus.phase === 'available' &&
+      tamperedCheckStatus.latestVersion === '99.9.10' &&
+      tamperedDownloadStatus.phase === 'error'
+  );
+
   const shellLoadedOk = Boolean(
     await shellWc.executeJavaScript(
       'Boolean(window.aphrodite && document.getElementById("app")?.children.length > 0)'
@@ -3213,7 +3527,12 @@ export async function runSmokeSuite(
     deviceIsolationOk,
     plusShortcutOk,
     shortcutDedupOk,
-    dragRegionsOk
+    dragRegionsOk,
+    glassSelectRealClickOk,
+    glassColorPickerRealPointerOk,
+    essentialRealClickOk,
+    languageSwitchingOk,
+    autoUpdaterOk
   };
 
   const screenshotDir = process.env.APHRODITE_SMOKE_SCREENSHOT_DIR?.trim();
@@ -3304,7 +3623,23 @@ export async function runSmokeSuite(
         shortcutGroupsDiag,
         shortcutSettingsOk,
         shortcutDiag,
-        accentSyncOk
+        accentSyncOk,
+        glassSelectHitDiag,
+        glassSelectUpdatedOk,
+        colorPickerDiag,
+        colorPickerChangedOk,
+        languageSwitchingOk: { enLanguageOk, koLanguageOk },
+        essentialRealClick: {
+          defaultEssentialsEmptyOk,
+          essentialRenderedOk,
+          essentialTabNavigatedOk
+        },
+        autoUpdater: {
+          updateCheckStatus,
+          updateDownloadStatus,
+          tamperedCheckStatus,
+          tamperedDownloadStatus
+        }
       },
       commandBar: {
         emptyCreateOpensCommandOk,

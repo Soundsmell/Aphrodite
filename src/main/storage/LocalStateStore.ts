@@ -5,8 +5,10 @@ import { app } from 'electron';
 import {
   DEFAULT_ESSENTIALS,
   DEFAULT_SETTINGS,
+  LEGACY_DEFAULT_ESSENTIAL_IDS,
   type AddressBarFormat,
   type AnimationPreset,
+  type AppLanguage,
   type BookmarkDraft,
   type BookmarkFolder,
   type BookmarkItem,
@@ -39,7 +41,8 @@ import type {
 
 const COLOR_SCHEMES = new Set<ColorScheme>(['system', 'light', 'dark']);
 const MATERIALS = new Set<BackdropMaterial>(['acrylic', 'mica', 'tabbed', 'solid']);
-const CURRENT_UI_MIGRATION_VERSION = 6;
+const CURRENT_UI_MIGRATION_VERSION = 7;
+const APP_LANGUAGES = new Set<AppLanguage>(['system', 'ko', 'en']);
 const SCROLL_TOP_BAR_MODES = new Set<ScrollTopBarMode>(['dynamic-pill', 'always-pill', 'fixed']);
 const SIDEBAR_MODES = new Set<SidebarMode>(['expanded', 'mini', 'compact']);
 const SIDEBAR_POSITIONS = new Set<SidebarPosition>(['left', 'right']);
@@ -224,6 +227,13 @@ function sanitizeSitePermissionRules(raw: unknown): SitePermissionRule[] {
 function sanitizeSettings(raw: unknown, base: BrowserSettings): BrowserSettings {
   const input = (raw && typeof raw === 'object' ? raw : {}) as Partial<BrowserSettings>;
   return {
+    language: APP_LANGUAGES.has(input.language as AppLanguage)
+      ? (input.language as AppLanguage)
+      : base.language,
+    autoCheckUpdates:
+      typeof input.autoCheckUpdates === 'boolean'
+        ? input.autoCheckUpdates
+        : base.autoCheckUpdates,
     theme: sanitizeTheme(input.theme, base.theme),
     sidebarMode: SIDEBAR_MODES.has(input.sidebarMode as SidebarMode)
       ? (input.sidebarMode as SidebarMode)
@@ -526,6 +536,7 @@ export class LocalStateStore {
   private history: HistoryEntry[];
   private siteZoom: Record<string, number>;
   private sessionSnapshot: StoredSessionSnapshot;
+  private shouldClearLegacyEssentials = false;
 
   constructor() {
     this.baseDir = app.getPath('userData');
@@ -545,6 +556,16 @@ export class LocalStateStore {
     this.essentials = this.migrateFavicons(
       this.loadJson<EssentialItem[]>(this.essentialsPath, [...DEFAULT_ESSENTIALS])
     );
+    if (this.shouldClearLegacyEssentials) {
+      const legacyIds = new Set<string>(LEGACY_DEFAULT_ESSENTIAL_IDS);
+      if (
+        this.essentials.length === LEGACY_DEFAULT_ESSENTIAL_IDS.length &&
+        this.essentials.every((it) => legacyIds.has(it.id))
+      ) {
+        this.essentials = [];
+        this.writeJsonSyncAtomic(this.essentialsPath, JSON.stringify(this.essentials, null, 2));
+      }
+    }
     this.transparentSites = sanitizeTransparentSites(
       this.loadJson<Record<string, boolean>>(this.transparentSitesPath, {})
     );
@@ -773,6 +794,13 @@ export class LocalStateStore {
         typeof loaded.uiMigrationVersion !== 'number' ||
         loaded.uiMigrationVersion < CURRENT_UI_MIGRATION_VERSION)
     ) {
+      if (
+        !loaded.uiMigrationVersion ||
+        typeof loaded.uiMigrationVersion !== 'number' ||
+        loaded.uiMigrationVersion < 7
+      ) {
+        this.shouldClearLegacyEssentials = true;
+      }
       sanitized.sidebarMode = 'expanded';
       const rawTheme = (
         loaded.theme && typeof loaded.theme === 'object' ? loaded.theme : undefined

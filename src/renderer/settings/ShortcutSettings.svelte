@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { RotateCcw } from 'lucide-svelte';
+  import { getUiCopy } from '@shared/i18n';
   import {
     DEFAULT_SHORTCUT_BINDINGS,
     type BrowserSnapshot,
@@ -12,35 +13,70 @@
 
   let { snapshot }: { snapshot: BrowserSnapshot } = $props();
 
-  const ACTION_COPY: Record<VisibleShortcutAction, { label: string; description: string }> = {
-    newTab: { label: '새 탭', description: '새 탭 검색 명령을 엽니다.' },
-    addressBar: { label: '주소 입력', description: '현재 주소 편집 또는 새 탭 검색을 엽니다.' },
-    reopenClosedTab: { label: '닫은 탭 복원', description: '가장 최근에 닫은 탭을 다시 엽니다.' },
-    closeTab: { label: '현재 탭 닫기', description: '사용 중인 탭을 닫습니다.' },
-    nextTab: { label: '다음 탭', description: '오른쪽 탭으로 이동합니다.' },
-    previousTab: { label: '이전 탭', description: '왼쪽 탭으로 이동합니다.' },
-    bookmark: { label: '북마크', description: '현재 사이트를 북마크에 추가하거나 제거합니다.' },
-    googleAi: { label: 'Google AI 모드', description: '검색창에서 누르면 AI 모드로 실행합니다.' }
-  };
+  const lang = $derived(snapshot.resolvedLanguage ?? 'ko');
+  const copy = $derived(getUiCopy(lang));
 
-  const SHORTCUT_GROUPS: ReadonlyArray<{ title: string; actions: readonly VisibleShortcutAction[] }> = [
+  const ACTION_COPY = $derived.by<Record<VisibleShortcutAction, { label: string; description: string }>>(() => {
+    const labels = copy.shortcuts.actions;
+    const descs: Record<VisibleShortcutAction, string> =
+      lang === 'en'
+        ? {
+            newTab: 'Open the new-tab command search.',
+            addressBar: 'Edit the current address or open command search.',
+            reopenClosedTab: 'Reopen the most recently closed tab.',
+            closeTab: 'Close the active tab.',
+            nextTab: 'Switch to the next tab.',
+            previousTab: 'Switch to the previous tab.',
+            bookmark: 'Add or remove the current site from bookmarks.',
+            googleAi: 'Run in Google AI Mode from the command bar.'
+          }
+        : {
+            newTab: '새 탭 검색 명령을 엽니다.',
+            addressBar: '현재 주소 편집 또는 새 탭 검색을 엽니다.',
+            reopenClosedTab: '가장 최근에 닫은 탭을 다시 엽니다.',
+            closeTab: '사용 중인 탭을 닫습니다.',
+            nextTab: '오른쪽 탭으로 이동합니다.',
+            previousTab: '왼쪽 탭으로 이동합니다.',
+            bookmark: '현재 사이트를 북마크에 추가하거나 제거합니다.',
+            googleAi: '검색창에서 누르면 AI 모드로 실행합니다.'
+          };
+    return {
+      newTab: { label: labels.newTab, description: descs.newTab },
+      addressBar: { label: labels.addressBar, description: descs.addressBar },
+      reopenClosedTab: { label: labels.reopenClosedTab, description: descs.reopenClosedTab },
+      closeTab: { label: labels.closeTab, description: descs.closeTab },
+      nextTab: { label: labels.nextTab, description: descs.nextTab },
+      previousTab: { label: labels.previousTab, description: descs.previousTab },
+      bookmark: { label: labels.bookmark, description: descs.bookmark },
+      googleAi: { label: labels.googleAi, description: descs.googleAi }
+    };
+  });
+
+  const SHORTCUT_GROUPS = $derived<ReadonlyArray<{ title: string; actions: readonly VisibleShortcutAction[] }>>([
     {
-      title: '탐색 및 검색',
+      title: lang === 'en' ? 'Navigation & Search' : '탐색 및 검색',
       actions: ['newTab', 'addressBar', 'googleAi']
     },
     {
-      title: '탭 관리',
+      title: lang === 'en' ? 'Tab Management' : '탭 관리',
       actions: ['closeTab', 'reopenClosedTab', 'nextTab', 'previousTab']
     },
     {
-      title: '북마크',
+      title: lang === 'en' ? 'Bookmarks' : '북마크',
       actions: ['bookmark']
     }
-  ];
+  ]);
 
-  const VISIBLE_ACTIONS: readonly VisibleShortcutAction[] = SHORTCUT_GROUPS.flatMap(
-    (g) => g.actions
-  );
+  const VISIBLE_ACTIONS: readonly VisibleShortcutAction[] = [
+    'newTab',
+    'addressBar',
+    'googleAi',
+    'closeTab',
+    'reopenClosedTab',
+    'nextTab',
+    'previousTab',
+    'bookmark'
+  ];
 
   let recordingAction = $state<VisibleShortcutAction | null>(null);
   let captureActive = false;
@@ -91,16 +127,23 @@
     );
     if (conflict) {
       isConflict = true;
-      message = `${shortcut}는 이미 “${ACTION_COPY[conflict].label}”에 사용 중입니다.`;
+      message =
+        lang === 'en'
+          ? `${shortcut} is already used by “${ACTION_COPY[conflict].label}”.`
+          : `${shortcut}는 이미 “${ACTION_COPY[conflict].label}”에 사용 중입니다.`;
       return;
     }
 
+    const currentBindings = $state.snapshot(snapshot.settings.shortcutBindings);
     await window.aphrodite.updateSettings({
-      shortcutBindings: { ...snapshot.settings.shortcutBindings, [action]: shortcut }
+      shortcutBindings: { ...currentBindings, [action]: shortcut }
     });
     stopRecording();
     isConflict = false;
-    message = `${ACTION_COPY[action].label} 단축키를 ${shortcut}로 변경했습니다.`;
+    message =
+      lang === 'en'
+        ? `Updated ${ACTION_COPY[action].label} shortcut to ${shortcut}.`
+        : `${ACTION_COPY[action].label} 단축키를 ${shortcut}로 변경했습니다.`;
   }
 
   async function resetDefaults(): Promise<void> {
@@ -109,17 +152,24 @@
       shortcutBindings: { ...DEFAULT_SHORTCUT_BINDINGS }
     });
     isConflict = false;
-    message = '모든 단축키를 기본값으로 되돌렸습니다.';
+    message =
+      lang === 'en'
+        ? 'Reset all shortcuts to defaults.'
+        : '모든 단축키를 기본값으로 되돌렸습니다.';
   }
 </script>
 
 <div class="shortcut-settings sp-stack">
   <div class="shortcut-header">
     <p class="shortcut-hint">
-      변경할 항목의 키캡을 누른 뒤 새 조합을 입력하세요. <kbd class="hint-kbd">Esc</kbd>는 입력을 취소합니다.
+      {#if lang === 'en'}
+        Click a keycap and press a new combination. Press <kbd class="hint-kbd">Esc</kbd> to cancel.
+      {:else}
+        변경할 항목의 키캡을 누른 뒤 새 조합을 입력하세요. <kbd class="hint-kbd">Esc</kbd>는 입력을 취소합니다.
+      {/if}
     </p>
     <button type="button" class="sp-btn" onclick={resetDefaults}>
-      <RotateCcw size={13} strokeWidth={1.8} /> 기본값 복원
+      <RotateCcw size={13} strokeWidth={1.8} /> {copy.shortcuts.resetDefaults}
     </button>
   </div>
 
@@ -137,7 +187,7 @@
               type="button"
               class="shortcut-key tabular-nums"
               class:recording={recordingAction === action}
-              aria-label={`${ACTION_COPY[action].label} 단축키 변경`}
+              aria-label={`${ACTION_COPY[action].label} ${lang === 'en' ? 'shortcut' : '단축키 변경'}`}
               onclick={() => startRecording(action)}
               onkeydown={(event) => {
                 if (recordingAction === action) void recordShortcut(event, action);
@@ -146,7 +196,7 @@
                 if (recordingAction === action) stopRecording();
               }}
             >
-              {recordingAction === action ? '키 입력…' : snapshot.settings.shortcutBindings[action]}
+              {recordingAction === action ? copy.shortcuts.pressKeys : snapshot.settings.shortcutBindings[action]}
             </button>
           </div>
         {/each}
@@ -155,7 +205,10 @@
   {/each}
 
   <div class="shortcut-footer" class:conflict={isConflict} aria-live="polite">
-    {message || '문자 키는 Ctrl, Alt, Shift 등 보조 키와 함께 입력해야 합니다. F1~F24는 단독으로 사용할 수 있습니다.'}
+    {message ||
+      (lang === 'en'
+        ? 'Letter keys must be combined with Ctrl, Alt, or Shift. F1–F24 can be used alone.'
+        : '문자 키는 Ctrl, Alt, Shift 등 보조 키와 함께 입력해야 합니다. F1~F24는 단독으로 사용할 수 있습니다.')}
   </div>
 </div>
 

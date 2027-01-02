@@ -5,12 +5,26 @@
   interface Props {
     value: string;
     label?: string;
+    dialogLabel?: string;
+    svLabel?: string;
+    hueLabel?: string;
+    hexLabel?: string;
     active?: boolean;
     compact?: boolean;
     onchange: (hex: string) => void;
   }
 
-  let { value, label = '직접', active = false, compact = false, onchange }: Props = $props();
+  let {
+    value,
+    label = '직접',
+    dialogLabel = '색상 선택',
+    svLabel = '채도 및 명도',
+    hueLabel = '색상',
+    hexLabel = 'HEX 색상 코드',
+    active = false,
+    compact = false,
+    onchange
+  }: Props = $props();
 
   let open = $state(false);
   let placedAbove = $state(false);
@@ -108,7 +122,16 @@
       }
     };
 
-    const handleScrollOrResize = () => {
+    const handleScrollOrResize = (ev: Event) => {
+      if (isDragging) return;
+      if (
+        ev.type === 'scroll' &&
+        popoverEl &&
+        ev.target instanceof Node &&
+        popoverEl.contains(ev.target)
+      ) {
+        return;
+      }
       open = false;
     };
 
@@ -267,7 +290,7 @@
     out:popoverOut={{ origin: popOrigin }}
     role="dialog"
     tabindex="-1"
-    aria-label="색상 선택"
+    aria-label={dialogLabel}
     onpointerdown={(e) => e.stopPropagation()}
     onclick={(e) => e.stopPropagation()}
     onkeydown={(e) => e.stopPropagation()}
@@ -277,7 +300,7 @@
       style={`background: linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(${hue}, 100%, 50%));`}
       role="slider"
       tabindex="0"
-      aria-label="채도 및 명도"
+      aria-label={svLabel}
       aria-valuenow={Math.round(sat * 100)}
       onpointerdown={handleSvDown}
       onkeydown={handleSvKeydown}
@@ -292,7 +315,7 @@
       class="hue-bar"
       role="slider"
       tabindex="0"
-      aria-label="색상"
+      aria-label={hueLabel}
       aria-valuenow={Math.round(hue)}
       onpointerdown={handleHueDown}
       onkeydown={handleHueKeydown}
@@ -310,7 +333,7 @@
         class="hex-input tabular-nums"
         maxlength="7"
         spellcheck="false"
-        aria-label="HEX 색상 코드"
+        aria-label={hexLabel}
         value={hexInput}
         oninput={(e) => handleHexInput((e.currentTarget as HTMLInputElement).value)}
       />
@@ -388,6 +411,7 @@
   .glass-color-popover {
     position: fixed;
     z-index: 900;
+    pointer-events: auto;
     width: 220px;
     padding: 12px;
     border-radius: 14px;
