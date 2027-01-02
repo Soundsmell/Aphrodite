@@ -2012,83 +2012,76 @@ export async function runSmokeSuite(
     );
   })();
 
-  // Verify alwaysShowTabCloseButtons renders .dock-slot-close visibly without hover
-  // and .dock-slot-wrap is not nested inside <button> / [role="button"]
-  let alwaysShowTabCloseDiag: Record<string, unknown> | null = null;
-  const alwaysShowTabCloseButtonsOk = await (async () => {
-    const prevAlwaysShow = ctx.stateStore.getSettings().alwaysShowTabCloseButtons;
-    await dockWc.executeJavaScript(`(() => {
-      const capsule = document.querySelector('.dock-capsule');
-      capsule?.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true, cancelable: true }));
-    })()`);
+  // Verify zero .dock-slot-close elements exist on dock tab slots and
+  // dispatching contextmenu on a dock tab slot closes that tab immediately
+  let dockRightClickCloseDiag: Record<string, unknown> | null = null;
+  const dockRightClickCloseOk = await (async () => {
+    const countBefore = mainInst.tabManager.getTabs().length;
+    const tempTabId = await mainInst.tabManager.createTab('https://example.com/rclick-close', false);
+    if (!tempTabId) {
+      dockRightClickCloseDiag = { created: false };
+      return false;
+    }
 
-    const a11yNestingDiag = (await dockWc.executeJavaScript(`(() => {
-      const wraps = Array.from(document.querySelectorAll('.dock-slot-wrap'));
-      if (wraps.length === 0) return { ok: false, count: 0 };
-      const allValid = wraps.every((wrap) => {
-        const insideInteractive = Boolean(wrap.closest('button, [role="button"]'));
-        const slotBtn = wrap.querySelector(':scope > button.dock-slot');
-        const closeBtn = wrap.querySelector(':scope > button.dock-slot-close');
-        const nestedButtons = Boolean(
-          slotBtn?.querySelector('button, [role="button"]') ||
-          closeBtn?.querySelector('button, [role="button"]')
-        );
-        return !insideInteractive && Boolean(slotBtn) && Boolean(closeBtn) && !nestedButtons;
-      });
-      return { ok: allValid, count: wraps.length };
-    })()`)) as { ok: boolean; count: number };
+    const dockTabs = mainInst.tabManager.getTabs();
+    const targetIdx = dockTabs.findIndex((t) => t.id === tempTabId);
+    const expectedDockSlots = dockTabs.length;
 
-    ctx.stateStore.updateSettings({ alwaysShowTabCloseButtons: true });
-    ctx.broadcastAllInstances();
-    const visibleWhenEnabled = await waitForCondition(
+    const slotRendered = await waitForCondition(
       async () =>
         Boolean(
-          await dockWc.executeJavaScript(`(() => {
-            const wraps = Array.from(document.querySelectorAll('.dock-slot-wrap'));
-            if (wraps.length === 0) return false;
-            return wraps.every((wrap) => {
-              const closeBtn = wrap.querySelector('.dock-slot-close');
-              if (!closeBtn) return false;
-              const cs = getComputedStyle(closeBtn);
-              const r = closeBtn.getBoundingClientRect();
-              return (
-                wrap.classList.contains('show-close') &&
-                cs.opacity === '1' &&
-                cs.pointerEvents !== 'none' &&
-                r.width > 0 &&
-                r.height > 0
-              );
-            });
-          })()`)
+          await dockWc.executeJavaScript(
+            `document.querySelectorAll('.dock-tab-list .dock-slot-wrap > button.dock-slot').length === ${expectedDockSlots}`
+          )
         ),
       1500
     );
 
-    ctx.stateStore.updateSettings({ alwaysShowTabCloseButtons: prevAlwaysShow });
-    ctx.broadcastAllInstances();
-    const restoredWhenDisabled = prevAlwaysShow
-      ? true
-      : await waitForCondition(
-          async () =>
-            Boolean(
-              await dockWc.executeJavaScript(`(() => {
-                const wraps = Array.from(document.querySelectorAll('.dock-slot-wrap'));
-                if (wraps.length === 0) return false;
-                return wraps.every((wrap) => {
-                  const closeBtn = wrap.querySelector('.dock-slot-close');
-                  return Boolean(closeBtn && !wrap.classList.contains('show-close') && getComputedStyle(closeBtn).opacity === '0');
-                });
-              })()`)
-            ),
-          1500
-        );
+    const domDiag = (await dockWc.executeJavaScript(`(() => {
+      const closeButtons = document.querySelectorAll('.dock-slot-close').length;
+      const wraps = Array.from(document.querySelectorAll('.dock-tab-list .dock-slot-wrap'));
+      const slots = Array.from(document.querySelectorAll('.dock-tab-list .dock-slot-wrap > button.dock-slot'));
+      return {
+        closeButtons,
+        wrapCount: wraps.length,
+        slotCount: slots.length
+      };
+    })()`)) as { closeButtons: number; wrapCount: number; slotCount: number };
 
-    alwaysShowTabCloseDiag = {
-      a11yNestingDiag,
-      visibleWhenEnabled,
-      restoredWhenDisabled
+    const zeroCloseButtonsOk = domDiag.closeButtons === 0 && domDiag.slotCount === expectedDockSlots;
+
+    const dispatched = Boolean(
+      targetIdx >= 0 &&
+        (await dockWc.executeJavaScript(`(() => {
+          const slots = Array.from(document.querySelectorAll('.dock-tab-list .dock-slot-wrap > button.dock-slot'));
+          const target = slots[${targetIdx}];
+          if (!target) return false;
+          target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+          return true;
+        })()`))
+    );
+
+    const closedByRightClick =
+      dispatched &&
+      (await waitForCondition(
+        () =>
+          !mainInst.tabManager.getTabs().some((t) => t.id === tempTabId) &&
+          mainInst.tabManager.getTabs().length === countBefore,
+        1500
+      ));
+
+    if (!closedByRightClick && mainInst.tabManager.getTabs().some((t) => t.id === tempTabId)) {
+      await mainInst.tabManager.closeTab(tempTabId);
+    }
+
+    dockRightClickCloseDiag = {
+      slotRendered,
+      domDiag,
+      targetIdx,
+      dispatched,
+      closedByRightClick
     };
-    return a11yNestingDiag.ok && visibleWhenEnabled && restoredWhenDisabled;
+    return slotRendered && zeroCloseButtonsOk && closedByRightClick;
   })();
 
   // Verify cycleSidebarMode always keeps 'expanded' (always-on floating dock)
@@ -3191,7 +3184,7 @@ export async function runSmokeSuite(
     dockNewTabPositionOk,
     dockHoverPreviewOk,
     dockHoverResetOnFullOverlayOk,
-    alwaysShowTabCloseButtonsOk,
+    dockRightClickCloseOk,
     sidebarCycleOk,
     overlayPersistenceOk,
     duplicateOk,
@@ -3270,7 +3263,7 @@ export async function runSmokeSuite(
         dockNewTabPosDiag,
         dockHoverPreviewDiag,
         dockHoverResetDiag,
-        alwaysShowTabCloseDiag,
+        dockRightClickCloseDiag,
         plainMonogramDiag,
         sidebarCycleOk
       },

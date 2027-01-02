@@ -1099,10 +1099,6 @@
                   <div
                     class="dock-slot-wrap"
                     role="presentation"
-                    class:show-close={
-                      (hoveredDockItem?.kind === 'tab' && hoveredDockItem.id === tab.id) ||
-                      Boolean(snapshot?.settings.alwaysShowTabCloseButtons)
-                    }
                     onpointerenter={() =>
                       hoverDockSlot('tab', tab.id, i)}
                   >
@@ -1124,7 +1120,11 @@
                       }}
                       oncontextmenu={(e) => {
                         e.preventDefault();
-                        void window.aphrodite.showTabContextMenu(tab.id);
+                        if (e.shiftKey) {
+                          void window.aphrodite.showTabContextMenu(tab.id);
+                        } else {
+                          void window.aphrodite.closeTab(tab.id);
+                        }
                       }}
                     >
                       <span class="dock-icon-wrap">
@@ -1136,18 +1136,6 @@
                           plain
                         />
                       </span>
-                    </button>
-                    <button
-                      type="button"
-                      class="dock-slot-close"
-                      title="닫기"
-                      aria-label={`${tab.title || '탭'} 닫기`}
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        void window.aphrodite.closeTab(tab.id);
-                      }}
-                    >
-                      <X size={9.5} strokeWidth={2.2} />
                     </button>
                   </div>
                 {/each}
@@ -2142,18 +2130,6 @@
     flex-shrink: 0;
   }
 
-  .dock-slot-wrap .dock-slot-close {
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  .dock-slot-wrap:hover .dock-slot-close,
-  .dock-slot-wrap:focus-within .dock-slot-close,
-  .dock-slot-wrap.show-close .dock-slot-close {
-    opacity: 1;
-    pointer-events: auto;
-  }
-
   .dock-slot {
     position: relative;
     z-index: 2;
@@ -2195,50 +2171,6 @@
   .dock-slot:hover .dock-icon-wrap,
   .dock-slot.active .dock-icon-wrap {
     transform: scale(1.06);
-  }
-
-  .dock-slot-close {
-    position: absolute;
-    top: 1px;
-    right: 1px;
-    z-index: 4;
-    width: 16px;
-    height: 16px;
-    padding: 0;
-    border: 1px solid rgba(255, 255, 255, 0.20);
-    border-radius: 999px;
-    background: rgba(22, 22, 26, 0.94);
-    color: rgba(245, 245, 247, 0.90);
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-    outline: none;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.36);
-    transition:
-      background 110ms var(--ease-apple),
-      border-color 110ms var(--ease-apple),
-      color 110ms var(--ease-apple),
-      transform 110ms var(--ease-press);
-  }
-
-  .dock-slot-close:hover {
-    background: var(--danger, #ff453a);
-    border-color: rgba(255, 255, 255, 0.28);
-    color: #ffffff;
-    transform: scale(1.08);
-  }
-
-  .dock-stage.light .dock-slot-close {
-    background: rgba(255, 255, 255, 0.95);
-    border-color: rgba(0, 0, 0, 0.14);
-    color: rgba(29, 29, 31, 0.85);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
-  }
-
-  .dock-stage.light .dock-slot-close:hover {
-    background: var(--danger, #ff3b30);
-    border-color: transparent;
-    color: #ffffff;
   }
 
   .dock-plus-slot {

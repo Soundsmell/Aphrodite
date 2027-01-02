@@ -376,24 +376,6 @@
 
             <div class="sp-row">
               <div class="sp-copy">
-                <div class="sp-title">탭 닫기 버튼 항상 표시</div>
-                <div class="sp-desc">마우스를 올리지 않아도 닫기 버튼을 항상 보여줍니다.</div>
-              </div>
-              <button
-                type="button"
-                class="sp-switch"
-                role="switch"
-                aria-checked={snapshot.settings.alwaysShowTabCloseButtons}
-                aria-label="탭 닫기 버튼 항상 표시 전환"
-                onclick={() =>
-                  window.aphrodite.updateSettings({
-                    alwaysShowTabCloseButtons: !snapshot.settings.alwaysShowTabCloseButtons
-                  })}
-              ></button>
-            </div>
-
-            <div class="sp-row">
-              <div class="sp-copy">
                 <div class="sp-title">사이드바 에센셜 표시</div>
                 <div class="sp-desc">사이드바 상단에 고정 사이트 영역을 표시합니다.</div>
               </div>
