@@ -119,15 +119,20 @@
   .seg-btn {
     position: relative;
     z-index: 1;
-    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1 0 auto;
     min-width: 52px;
     min-height: calc(var(--control-h, 28px) - 6px);
-    padding: 0 9px;
+    padding: 0 11px;
     border-radius: 7.5px;
     border: none;
     background: transparent;
     font-size: 12px;
     font-weight: 500;
+    line-height: 1;
+    text-align: center;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     color: var(--ink-2);
@@ -140,7 +145,7 @@
   .seg-track.compact .seg-btn {
     min-height: 22px;
     min-width: 46px;
-    padding: 0 7px;
+    padding: 0 9px;
     font-size: 11px;
   }
 

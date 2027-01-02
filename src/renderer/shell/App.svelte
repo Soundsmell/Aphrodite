@@ -238,6 +238,7 @@
       `--ease-spring: ${motionPreset.easing}`,
       `--topbar-h: ${baseTopBarH}px`,
       `--pad: ${targetPad}px`,
+      `--shell-pad: ${theme?.padding ?? 6}px`,
       `--stage-radius: ${stageBorderRadius}px`,
       `--workspace-top: ${workspaceTopOffset}px`
     ].join('; ')
@@ -623,7 +624,7 @@
     left: 0;
     right: 0;
     z-index: 20;
-    height: var(--topbar-h, 40px);
+    height: calc(var(--topbar-h, 40px) + var(--shell-pad, 6px));
     padding: 0 10px;
     display: grid;
     grid-template-columns: 1fr minmax(200px, 344px) 1fr;

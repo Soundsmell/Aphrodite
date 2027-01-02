@@ -31,7 +31,6 @@
     CLOCK_FORMATS,
     COLOR_SCHEMES,
     COMMAND_DIRECTIONS,
-    COMMAND_ORDERS,
     MATERIALS,
     SCROLL_TOPBAR_MODES,
     SEARCH_ENGINES,
@@ -469,22 +468,6 @@
                   compact
                   onchange={(id) =>
                     window.aphrodite.updateSettings({ commandDropdownDirection: id })}
-                />
-              </div>
-            </div>
-
-            <div class="sp-row">
-              <div class="sp-copy">
-                <div class="sp-title">제안 그룹 배치 순서</div>
-                <div class="sp-desc">검색어 자동완성과 연동 사이트 중 먼저 표시할 그룹입니다.</div>
-              </div>
-              <div class="seg-fit">
-                <SegmentedControl
-                  options={COMMAND_ORDERS}
-                  value={snapshot.settings.commandSuggestionOrder}
-                  compact
-                  onchange={(id) =>
-                    window.aphrodite.updateSettings({ commandSuggestionOrder: id })}
                 />
               </div>
             </div>

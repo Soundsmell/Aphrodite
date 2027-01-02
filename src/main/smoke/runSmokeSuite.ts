@@ -1288,13 +1288,15 @@ export async function runSmokeSuite(
     return Boolean(activeSafariDiag.ok);
   }, 1500);
 
-  // Dedicated dockView tight bounding box in visible 'expanded' mode (width <= 80, x <= 24, vertically centered)
+  // Dedicated dockView tight bounding box in visible 'expanded' mode (width <= 80, x <= 24, vertically centered in webpage canvas)
   let dockExpandedBoundsDiag: Record<string, unknown> | null = null;
   const dockExpandedBoundsOk = await waitForCondition(() => {
     const db = mainInst.viewCoordinator.dockView.getBounds();
     const [, winH] = getWinContentSize();
-    const centerDelta = Math.abs(db.y + db.height / 2 - winH / 2);
-    dockExpandedBoundsDiag = { db, winH, centerDelta };
+    const tabTop = activeTab?.view?.getBounds().y ?? compactTopBarY;
+    const expectedCenterY = tabTop + (winH - tabTop - layoutPad) / 2;
+    const centerDelta = Math.abs(db.y + db.height / 2 - expectedCenterY);
+    dockExpandedBoundsDiag = { db, winH, tabTop, expectedCenterY, centerDelta };
     return db.width > 0 && db.width <= 80 && db.x <= 24 && centerDelta <= 2;
   }, 1500);
 
@@ -1320,27 +1322,45 @@ export async function runSmokeSuite(
   const sidebarPositionOk = rightSidebarOk && leftSidebarRestoredOk;
 
   const compactDensityInitialOk = await waitForCondition(async () => {
-    const density = await shellWc.executeJavaScript(
-      'document.querySelector(".shell-root")?.getAttribute("data-density")'
-    );
+    const diag = (await shellWc.executeJavaScript(`(() => ({
+      density: document.querySelector('.shell-root')?.getAttribute('data-density'),
+      topBarH: document.querySelector('.top-bar')?.getBoundingClientRect().height ?? 0
+    }))()`)) as { density: string | null; topBarH: number };
     const bounds = activeTab?.view?.getBounds();
-    return density === 'compact' && bounds?.x === layoutPad && bounds?.y === compactTopBarY;
+    return (
+      diag.density === 'compact' &&
+      Math.abs(diag.topBarH - compactTopBarY) <= 1 &&
+      bounds?.x === layoutPad &&
+      bounds?.y === compactTopBarY
+    );
   });
   await shellWc.executeJavaScript('window.aphrodite.updateTheme({ uiDensity: "comfortable" })');
   const comfortableDensityOk = await waitForCondition(async () => {
-    const density = await shellWc.executeJavaScript(
-      'document.querySelector(".shell-root")?.getAttribute("data-density")'
-    );
+    const diag = (await shellWc.executeJavaScript(`(() => ({
+      density: document.querySelector('.shell-root')?.getAttribute('data-density'),
+      topBarH: document.querySelector('.top-bar')?.getBoundingClientRect().height ?? 0
+    }))()`)) as { density: string | null; topBarH: number };
     const bounds = activeTab?.view?.getBounds();
-    return density === 'comfortable' && bounds?.x === layoutPad && bounds?.y === comfortableTopBarY;
+    return (
+      diag.density === 'comfortable' &&
+      Math.abs(diag.topBarH - comfortableTopBarY) <= 1 &&
+      bounds?.x === layoutPad &&
+      bounds?.y === comfortableTopBarY
+    );
   });
   await shellWc.executeJavaScript('window.aphrodite.updateTheme({ uiDensity: "compact" })');
   const compactDensityRestoredOk = await waitForCondition(async () => {
-    const density = await shellWc.executeJavaScript(
-      'document.querySelector(".shell-root")?.getAttribute("data-density")'
-    );
+    const diag = (await shellWc.executeJavaScript(`(() => ({
+      density: document.querySelector('.shell-root')?.getAttribute('data-density'),
+      topBarH: document.querySelector('.top-bar')?.getBoundingClientRect().height ?? 0
+    }))()`)) as { density: string | null; topBarH: number };
     const bounds = activeTab?.view?.getBounds();
-    return density === 'compact' && bounds?.x === layoutPad && bounds?.y === compactTopBarY;
+    return (
+      diag.density === 'compact' &&
+      Math.abs(diag.topBarH - compactTopBarY) <= 1 &&
+      bounds?.x === layoutPad &&
+      bounds?.y === compactTopBarY
+    );
   });
   const uiDensityOk = compactDensityInitialOk && comfortableDensityOk && compactDensityRestoredOk;
 
@@ -2413,7 +2433,7 @@ export async function runSmokeSuite(
     );
   }
 
-  // Verify 검색 section controls (direction, order, tooltips, GlassSelect)
+  // Verify 검색 section controls (direction, tooltips, GlassSelect; 제안 그룹 배치 순서 removed)
   await ovWc.executeJavaScript(`(() => {
     Array.from(document.querySelectorAll('.nav-item')).find((el) => el.textContent?.trim() === '검색')?.click();
   })()`);
@@ -2422,7 +2442,8 @@ export async function runSmokeSuite(
       Boolean(
         await ovWc.executeJavaScript(`Boolean(
           document.querySelector('.section-heading')?.textContent?.trim() === '검색' &&
-          document.querySelectorAll('.glass-select-trigger').length >= 2
+          document.querySelectorAll('.glass-select-trigger').length >= 2 &&
+          !(document.querySelector('.settings-modal')?.textContent ?? '').includes('제안 그룹 배치 순서')
         )`)
       ),
     1500
