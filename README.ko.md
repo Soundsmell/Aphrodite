@@ -17,6 +17,8 @@
   </a>
 </p>
 
+<p align="center"><img src="resources/preview.png" alt="Aphrodite Browser Preview" width="880" /></p>
+
 ---
 
 ## 주요 기능
