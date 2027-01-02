@@ -106,8 +106,12 @@ export class ViewCoordinator {
     return this.dockEdgeRevealed;
   }
 
-  private isAutoHideMode(settings: BrowserSettings): boolean {
+  private isIdleAutoHideMode(settings: BrowserSettings): boolean {
     return settings.sidebarMode !== 'expanded' && this.dockTabCount > 0;
+  }
+
+  private canDockHideNow(settings: BrowserSettings): boolean {
+    return this.dockTabCount > 0 && (settings.sidebarMode !== 'expanded' || this.activeTabMediaPlaying);
   }
 
   private isDockAllowedOverlayMode(overlayMode: OverlayMode): boolean {
@@ -143,7 +147,7 @@ export class ViewCoordinator {
   private beginDockAutoHide(): void {
     if (this.disposed || this.win.isDestroyed() || !this.lastSettings) return;
     this.clearDockAutoHideTimers();
-    if (!this.isAutoHideMode(this.lastSettings) || this.dockPointerInside) return;
+    if (!this.canDockHideNow(this.lastSettings) || this.dockPointerInside) return;
 
     this.dockEdgeRevealed = false;
     this.dockHoverOpen = false;
@@ -185,15 +189,10 @@ export class ViewCoordinator {
       clearTimeout(this.dockIdleTimer);
       this.dockIdleTimer = null;
     }
-    if (
-      !this.disposed &&
-      !this.win.isDestroyed() &&
-      this.lastSettings &&
-      this.isAutoHideMode(this.lastSettings)
-    ) {
-      if (this.activeTabMediaPlaying) {
+    if (!this.disposed && !this.win.isDestroyed() && this.lastSettings) {
+      if (this.activeTabMediaPlaying && this.canDockHideNow(this.lastSettings)) {
         this.beginDockAutoHide();
-      } else {
+      } else if (this.isIdleAutoHideMode(this.lastSettings)) {
         this.scheduleDockIdleHide();
       }
     }
@@ -201,20 +200,31 @@ export class ViewCoordinator {
 
   notifyActiveMediaPlaying(playing: boolean): void {
     this.activeTabMediaPlaying = playing;
-    if (
-      playing &&
-      !this.dockPointerInside &&
-      !this.disposed &&
-      !this.win.isDestroyed() &&
-      this.lastSettings &&
-      this.isAutoHideMode(this.lastSettings) &&
-      this.dockEdgeRevealed
-    ) {
-      if (this.dockIdleTimer) {
-        clearTimeout(this.dockIdleTimer);
-        this.dockIdleTimer = null;
+    if (this.disposed || this.win.isDestroyed() || !this.lastSettings) return;
+
+    if (playing) {
+      if (
+        !this.dockPointerInside &&
+        this.canDockHideNow(this.lastSettings) &&
+        this.dockEdgeRevealed
+      ) {
+        if (this.dockIdleTimer) {
+          clearTimeout(this.dockIdleTimer);
+          this.dockIdleTimer = null;
+        }
+        this.beginDockAutoHide();
       }
-      this.beginDockAutoHide();
+      return;
+    }
+
+    if (!this.canDockHideNow(this.lastSettings)) {
+      this.clearDockAutoHideTimers();
+      if (!this.dockEdgeRevealed) {
+        this.dockEdgeRevealed = true;
+        const [winW, winH] = this.win.getContentSize();
+        this.applyDockBounds(this.lastSettings, this.lastOverlayMode, winW, winH);
+        this.onDockStateChange?.();
+      }
     }
   }
 
@@ -234,7 +244,7 @@ export class ViewCoordinator {
       !this.disposed &&
       !this.win.isDestroyed() &&
       this.lastSettings &&
-      this.isAutoHideMode(this.lastSettings)
+      this.isIdleAutoHideMode(this.lastSettings)
     ) {
       this.scheduleDockIdleHide();
     }
@@ -272,7 +282,7 @@ export class ViewCoordinator {
     this.dockTabCount = nextTabs;
     this.dockEssentialCount = nextEssentials;
     if (!this.disposed && !this.win.isDestroyed() && this.lastSettings) {
-      if (!this.isAutoHideMode(this.lastSettings)) {
+      if (!this.canDockHideNow(this.lastSettings)) {
         this.clearDockAutoHideTimers();
         if (!this.dockEdgeRevealed) {
           this.dockEdgeRevealed = true;
@@ -286,7 +296,7 @@ export class ViewCoordinator {
       ) {
         if (this.activeTabMediaPlaying) {
           this.beginDockAutoHide();
-        } else {
+        } else if (this.isIdleAutoHideMode(this.lastSettings)) {
           this.scheduleDockIdleHide();
         }
       }
@@ -473,7 +483,7 @@ export class ViewCoordinator {
       this.dockHoverOpen = false;
     }
 
-    if (!this.isAutoHideMode(settings)) {
+    if (!this.canDockHideNow(settings)) {
       this.clearDockAutoHideTimers();
       if (!this.dockEdgeRevealed) {
         this.dockEdgeRevealed = true;
@@ -487,7 +497,7 @@ export class ViewCoordinator {
     ) {
       if (this.activeTabMediaPlaying) {
         this.beginDockAutoHide();
-      } else {
+      } else if (this.isIdleAutoHideMode(settings)) {
         this.scheduleDockIdleHide();
       }
     }
@@ -557,7 +567,7 @@ export class ViewCoordinator {
     const even = (n: number) => Math.ceil(n / 2) * 2;
     const isExpandedStage = this.dockHoverOpen || this.hideDockTimer !== null;
     const isEdgeSensor =
-      this.isAutoHideMode(settings) && !this.dockEdgeRevealed && !this.dockCollapseBoundsTimer;
+      this.canDockHideNow(settings) && !this.dockEdgeRevealed && !this.dockCollapseBoundsTimer;
     const width = isEdgeSensor
       ? DOCK_EDGE_SENSOR_W
       : isExpandedStage

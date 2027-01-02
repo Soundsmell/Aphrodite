@@ -2,6 +2,18 @@
 
 All notable changes to Aphrodite are documented in this file.
 
+## [0.1.4] - 2027-01-02
+
+Aphrodite 0.1.4 refines media-playback dock behavior and center notch window dragging for a smoother, distraction-free browsing experience.
+
+### Changes
+
+- The floating dock now automatically hides during active video or audio playback even when Dock Visibility is set to Always Show, and glides smoothly back into view when playback stops or when switching to a non-playing tab.
+
+### Fixes
+
+- Replaced the legacy hand cursor and eliminated cursor flicker when dragging the browser window from the center floating notch by locking pointer capture until mouse release.
+
 ## [0.1.3] - 2027-01-02
 
 Aphrodite 0.1.3 introduces border-fused top-right corner window controls and OS cursor-tracking window dragging from the center floating notch, alongside layout fixes for the outer acrylic frame border and URL pill width.

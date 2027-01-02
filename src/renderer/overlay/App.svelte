@@ -214,7 +214,6 @@
   let suggestReqId = 0;
   let notchLeaveTimer: ReturnType<typeof setTimeout> | null = null;
   let isWindowDragging = false;
-  let windowDragTimer: ReturnType<typeof setTimeout> | null = null;
 
   const activeTab = $derived(
     snapshot?.tabs.find((t) => t.id === snapshot?.activeTabId) ?? null
@@ -873,10 +872,6 @@
 
   function endWindowDrag(): void {
     isWindowDragging = false;
-    if (windowDragTimer) {
-      clearTimeout(windowDragTimer);
-      windowDragTimer = null;
-    }
   }
 
   function handleNotchSurfaceDrag(e: PointerEvent): void {
@@ -884,11 +879,9 @@
     e.preventDefault();
     isWindowDragging = true;
     clearNotchLeaveTimer();
-    if (windowDragTimer) clearTimeout(windowDragTimer);
-    windowDragTimer = setTimeout(() => {
-      windowDragTimer = null;
-      isWindowDragging = false;
-    }, 1500);
+    try {
+      (e.currentTarget as HTMLElement | null)?.setPointerCapture(e.pointerId);
+    } catch {}
     void window.aphrodite.startWindowDrag();
   }
 
@@ -1100,10 +1093,6 @@
       destroyed = true;
       clearSuggestTimer();
       clearNotchLeaveTimer();
-      if (windowDragTimer) {
-        clearTimeout(windowDragTimer);
-        windowDragTimer = null;
-      }
       isWindowDragging = false;
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('focus', onWindowFocus);
@@ -1362,6 +1351,7 @@
         class="caelestia-notch-bridge"
         role="presentation"
         onpointerdown={handleNotchSurfaceDrag}
+        onlostpointercapture={endWindowDrag}
         ondblclick={handleNotchSurfaceDblClick}
       ></div>
       <div class="caelestia-notch-stage" role="presentation">
@@ -1375,6 +1365,7 @@
           aria-label={lang === 'en' ? 'Floating Address Bar' : '플로팅 주소 막대'}
           onkeydown={handleDialogKeydown}
           onpointerdown={handleNotchSurfaceDrag}
+          onlostpointercapture={endWindowDrag}
           ondblclick={handleNotchSurfaceDblClick}
         >
         <svg class="notch-fillet left" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
@@ -2693,7 +2684,7 @@
     width: min(calc(100vw - 48px), 680px);
     height: var(--stage-pad, 6px);
     pointer-events: auto;
-    cursor: grab;
+    cursor: default;
   }
 
   .caelestia-notch-stage {
@@ -2723,7 +2714,7 @@
     background: var(--notch-fill);
     backdrop-filter: var(--sheet-blur);
     box-shadow: 0 16px 38px rgba(0, 0, 0, 0.48);
-    cursor: grab;
+    cursor: default;
     pointer-events: auto;
     will-change: transform, opacity;
   }

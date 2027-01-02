@@ -2470,12 +2470,63 @@ export async function runSmokeSuite(
     ctx.stateStore.updateSettings({ sidebarMode: 'expanded' });
     ctx.syncAllWindowsAppearance();
     ctx.broadcastToInstance(mainInst);
-    await waitForCondition(
+    const expandedRevealedAtRestOk = await waitForCondition(
       () =>
         ctx.stateStore.getSettings().sidebarMode === 'expanded' &&
+        mainInst.viewCoordinator.getDockEdgeRevealed() === true &&
         mainInst.viewCoordinator.dockView.getBounds().width === expectedDockRestW,
       1500
     );
+
+    // Also test media-playback dock auto-hide when sidebarMode is 'expanded'
+    mainInst.viewCoordinator.setDockPointerInside(false);
+    mainInst.viewCoordinator.notifyActiveMediaPlaying(true);
+    const expandedImmediateHideOk = await waitForCondition(
+      () => mainInst.viewCoordinator.getDockEdgeRevealed() === false,
+      90,
+      10
+    );
+
+    await waitForPaint(420);
+    const expandedCollapsedBounds = mainInst.viewCoordinator.dockView.getBounds();
+    const expandedCollapsedSensorOk = expandedCollapsedBounds.width === 14;
+
+    mainInst.viewCoordinator.setDockPointerInside(true);
+    const expandedHoverRevealedOk = await waitForCondition(
+      () =>
+        mainInst.viewCoordinator.getDockEdgeRevealed() === true &&
+        mainInst.viewCoordinator.dockView.getBounds().width >= 82,
+      1500
+    );
+
+    mainInst.viewCoordinator.setDockPointerInside(false);
+    const expandedLeaveImmediateHideOk = await waitForCondition(
+      () => mainInst.viewCoordinator.getDockEdgeRevealed() === false,
+      90,
+      10
+    );
+
+    mainInst.viewCoordinator.notifyActiveMediaPlaying(false);
+    const expandedMediaStopReRevealedOk = await waitForCondition(
+      () =>
+        mainInst.viewCoordinator.getDockEdgeRevealed() === true &&
+        mainInst.viewCoordinator.dockView.getBounds().width >= 82 &&
+        mainInst.viewCoordinator.dockView.getBounds().width === expectedDockRestW,
+      1500
+    );
+    await waitForCondition(
+      async () =>
+        Boolean(
+          await dockWc.executeJavaScript(
+            `(() => {
+              const cluster = document.querySelector('.dock-cluster');
+              return Boolean(cluster) && !cluster.classList.contains('hidden');
+            })()`
+          )
+        ),
+      1500
+    );
+    await waitForPaint(300);
 
     dockAutoHideAndMediaDiag = {
       revealedInitially,
@@ -2484,14 +2535,27 @@ export async function runSmokeSuite(
       collapsedSensorOk,
       reRevealedOk,
       revealedBounds,
-      zeroVerticalJumpOk
+      zeroVerticalJumpOk,
+      expandedRevealedAtRestOk,
+      expandedImmediateHideOk,
+      expandedCollapsedBounds,
+      expandedCollapsedSensorOk,
+      expandedHoverRevealedOk,
+      expandedLeaveImmediateHideOk,
+      expandedMediaStopReRevealedOk
     };
     return (
       revealedInitially &&
       immediateHideOk &&
       collapsedSensorOk &&
       reRevealedOk &&
-      zeroVerticalJumpOk
+      zeroVerticalJumpOk &&
+      expandedRevealedAtRestOk &&
+      expandedImmediateHideOk &&
+      expandedCollapsedSensorOk &&
+      expandedHoverRevealedOk &&
+      expandedLeaveImmediateHideOk &&
+      expandedMediaStopReRevealedOk
     );
   })();
 
