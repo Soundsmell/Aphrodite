@@ -23,7 +23,13 @@ interface Win32Apis {
   ) => number;
 }
 
+interface Win32DragApis {
+  releaseCapture: () => number;
+  sendMessageW: (hWnd: bigint, msg: number, wParam: bigint | number, lParam: bigint | number) => bigint | number;
+}
+
 let cachedApis: Win32Apis | null | undefined;
+let cachedDragApis: Win32DragApis | null | undefined;
 
 function loadWin32Apis(): Win32Apis | null {
   if (cachedApis !== undefined) return cachedApis;
@@ -43,6 +49,29 @@ function loadWin32Apis(): Win32Apis | null {
   } catch (err) {
     console.warn('[Win32Blur] Failed to bind Win32 DWM APIs:', err);
     cachedApis = null;
+    return null;
+  }
+}
+
+function loadWin32DragApis(): Win32DragApis | null {
+  if (cachedDragApis !== undefined) return cachedDragApis;
+  if (process.platform !== 'win32') {
+    cachedDragApis = null;
+    return null;
+  }
+
+  try {
+    const user32 = koffi.load('user32.dll');
+    const releaseCapture = user32.func('int32 __stdcall ReleaseCapture()');
+    const sendMessageW = user32.func(
+      'intptr_t __stdcall SendMessageW(uintptr_t hWnd, uint32 Msg, uintptr_t wParam, intptr_t lParam)'
+    );
+
+    cachedDragApis = { releaseCapture, sendMessageW };
+    return cachedDragApis;
+  } catch (err) {
+    console.warn('[Win32Blur] Failed to bind Win32 drag APIs:', err);
+    cachedDragApis = null;
     return null;
   }
 }
@@ -102,5 +131,21 @@ export function applyWin32WindowBackdrop(
     );
   } catch (err) {
     console.warn('[Win32Blur] DWM attribute warning:', err);
+  }
+}
+
+const WM_NCLBUTTONDOWN = 0x00a1;
+const HTCAPTION = 2;
+
+export function startWin32NativeWindowDrag(win: BrowserWindow): void {
+  if (win.isDestroyed() || process.platform !== 'win32') return;
+  const apis = loadWin32DragApis();
+  if (!apis) return;
+  try {
+    const hwnd = getHwndValue(win);
+    apis.releaseCapture();
+    apis.sendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+  } catch (err) {
+    console.warn('[Win32Blur] Native window drag warning:', err);
   }
 }

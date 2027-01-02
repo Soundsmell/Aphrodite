@@ -145,7 +145,7 @@
   }
 
   interface HoveredDockItem {
-    kind: 'essential' | 'tab';
+    kind: 'plus' | 'essential' | 'tab';
     id: string;
     index: number;
   }
@@ -183,6 +183,8 @@
   let suggestTimer: ReturnType<typeof setTimeout> | null = null;
   let suggestReqId = 0;
   let notchLeaveTimer: ReturnType<typeof setTimeout> | null = null;
+  let isWindowDragging = false;
+  let windowDragTimer: ReturnType<typeof setTimeout> | null = null;
 
   const activeTab = $derived(
     snapshot?.tabs.find((t) => t.id === snapshot?.activeTabId) ?? null
@@ -196,6 +198,8 @@
   const uiDensity = $derived(theme?.uiDensity ?? 'compact');
   const sidebarPosition = $derived(theme?.sidebarPosition ?? 'left');
   const dockNewTabPosition = $derived(theme?.dockNewTabPosition ?? 'top');
+  const dockRevealed = $derived(snapshot?.dockEdgeRevealed !== false);
+  const dockEdgeOffset = $derived((theme?.padding ?? 6) + 6);
   const topBarHeight = $derived(uiDensity === 'comfortable' ? 44 : 40);
   const defaultZoomFactor = $derived(snapshot?.settings.defaultZoomFactor ?? 1);
   const hasDockEssentials = $derived(
@@ -225,10 +229,17 @@
   const dockTabsScrollable = $derived(
     dockTabs.length * DOCK_SLOT_STRIDE > dockTabScrollMaxH
   );
+  const dockPlusCenterY = $derived(
+    dockNewTabPosition === 'top'
+      ? DOCK_CAPSULE_PAD_Y + DOCK_SLOT_HALF
+      : dockTabListStartY +
+          (dockTabsScrollable ? dockTabScrollMaxH : dockTabs.length * DOCK_SLOT_STRIDE) +
+          DOCK_SLOT_HALF
+  );
 
   const previewTargetY = $derived.by((): number | null => {
     const current = hoveredDockItem;
-    if (!current) return null;
+    if (!current || current.kind === 'plus') return null;
     const fallbackCapsuleH =
       DOCK_CAPSULE_PAD_Y * 2 + (1 + dockEssentials.length + dockTabs.length) * DOCK_SLOT_STRIDE;
     const capsuleHeight = dockCapsuleEl?.offsetHeight ?? fallbackCapsuleH;
@@ -252,6 +263,9 @@
     };
 
     if (hoveredDockItem) {
+      if (hoveredDockItem.kind === 'plus') {
+        return dockPlusCenterY;
+      }
       if (hoveredDockItem.kind === 'essential') {
         return dockEssentialStartY + hoveredDockItem.index * DOCK_SLOT_STRIDE + DOCK_SLOT_HALF;
       }
@@ -509,6 +523,13 @@
     void api.setDockHover?.(open);
   }
 
+  function hoverDockPlus(): void {
+    hoveredDockItem = { kind: 'plus', id: '__plus__', index: 0 };
+    previewReqId += 1;
+    previewThumbSrc = null;
+    setDockHover(false);
+  }
+
   function hoverDockSlot(
     kind: 'essential' | 'tab',
     id: string,
@@ -528,7 +549,7 @@
 
   const hoveredPreviewMeta = $derived.by(() => {
     const current = hoveredDockItem;
-    if (!current) return null;
+    if (!current || current.kind === 'plus') return null;
     if (current.kind === 'tab') {
       const tab = dockTabs.find((t) => t.id === current.id);
       if (!tab) return null;
@@ -663,7 +684,7 @@
 
   $effect(() => {
     const current = hoveredDockItem;
-    if (!current) return;
+    if (!current || current.kind === 'plus') return;
     if (current.kind === 'tab') {
       const idx = dockTabs.findIndex((t) => t.id === current.id);
       if (idx < 0) {
@@ -698,10 +719,20 @@
     }
   });
 
+  let prevDockActiveTabId: string | null | undefined = undefined;
+
   $effect(() => {
     if (!isDockSurface) return;
+    const nextActiveTabId = snapshot?.activeTabId ?? null;
+    const activeTabChangedWhileOverlayOpen =
+      prevDockActiveTabId !== undefined &&
+      nextActiveTabId !== prevDockActiveTabId &&
+      mode !== 'none';
+    prevDockActiveTabId = nextActiveTabId;
     if (
-      (mode !== 'none' && mode !== 'floating-topbar') ||
+      !dockRevealed ||
+      (mode !== 'none' && mode !== 'floating-topbar' && mode !== 'floating-window-controls') ||
+      activeTabChangedWhileOverlayOpen ||
       snapshot?.isFullscreen ||
       snapshot?.isWindowFocused === false
     ) {
@@ -790,13 +821,37 @@
   }
 
   function handleNotchPointerLeave(): void {
+    if (isWindowDragging) return;
     clearNotchLeaveTimer();
     notchLeaveTimer = setTimeout(() => {
       notchLeaveTimer = null;
-      if (mode === 'floating-topbar') {
+      if (isWindowDragging) return;
+      if (mode === 'floating-topbar' || mode === 'floating-window-controls') {
         void window.aphrodite.closeOverlay();
       }
     }, 180);
+  }
+
+  function isNotchInteractiveTarget(target: EventTarget | null): boolean {
+    return Boolean((target as HTMLElement | null)?.closest('button, a, input, [data-no-drag]'));
+  }
+
+  function handleNotchSurfaceDrag(e: PointerEvent): void {
+    if (e.button !== 0 || isNotchInteractiveTarget(e.target)) return;
+    e.preventDefault();
+    isWindowDragging = true;
+    clearNotchLeaveTimer();
+    if (windowDragTimer) clearTimeout(windowDragTimer);
+    windowDragTimer = setTimeout(() => {
+      windowDragTimer = null;
+      isWindowDragging = false;
+    }, 600);
+    void window.aphrodite.startWindowDrag();
+  }
+
+  function handleNotchSurfaceDblClick(e: MouseEvent): void {
+    if (isNotchInteractiveTarget(e.target)) return;
+    void window.aphrodite.toggleMaximizeWindow();
   }
 
   function handleStandbyInputTrigger(): void {
@@ -941,13 +996,20 @@
     const onWindowBlur = () => {
       if (isDockSurface) {
         clearDockSlotHover();
-      } else if (mode === 'floating-topbar') {
+      } else if (
+        !isWindowDragging &&
+        (mode === 'floating-topbar' || mode === 'floating-window-controls')
+      ) {
         clearNotchLeaveTimer();
         void window.aphrodite.closeOverlay();
       }
     };
     const onDocMouseLeave = () => {
-      if (!isDockSurface && mode === 'floating-topbar') {
+      if (
+        !isDockSurface &&
+        !isWindowDragging &&
+        (mode === 'floating-topbar' || mode === 'floating-window-controls')
+      ) {
         clearNotchLeaveTimer();
         void window.aphrodite.closeOverlay();
       }
@@ -992,6 +1054,11 @@
       destroyed = true;
       clearSuggestTimer();
       clearNotchLeaveTimer();
+      if (windowDragTimer) {
+        clearTimeout(windowDragTimer);
+        windowDragTimer = null;
+      }
+      isWindowDragging = false;
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('blur', onWindowBlur);
@@ -1022,8 +1089,12 @@
         data-dock-plus
         aria-label={copy.dock.newTab}
         title={copy.dock.newTab}
-        onpointerenter={clearDockSlotHover}
-        onclick={() => void window.aphrodite.openOverlay('command-new')}
+        onpointerenter={hoverDockPlus}
+        onclick={(e) => {
+          (e.currentTarget as HTMLButtonElement).blur();
+          clearDockSlotHover();
+          void window.aphrodite.openOverlay('command-new');
+        }}
       >
         <Plus size={17} strokeWidth={1.9} />
       </button>
@@ -1033,11 +1104,25 @@
       class="dock-stage"
       class:side-right={sidebarPosition === 'right'}
       class:light={!effectiveDark}
+      style={sidebarPosition === 'right'
+        ? `padding-right: ${dockEdgeOffset + 10}px;`
+        : `padding-left: ${dockEdgeOffset + 10}px;`}
     >
       <div
+        class="dock-edge-sensor"
+        role="presentation"
+        onpointerenter={() => void window.aphrodite.setDockRevealed(true)}
+      ></div>
+      <div
         class="dock-cluster"
+        class:hidden={!dockRevealed}
         role="region"
         aria-label={lang === 'en' ? 'Floating Dock' : '플로팅 독'}
+        onpointerenter={() => void window.aphrodite.setDockRevealed(true)}
+        onpointerleave={() => {
+          clearDockSlotHover();
+          void window.aphrodite.setDockRevealed(false);
+        }}
       >
         <div
           bind:this={dockCapsuleEl}
@@ -1196,13 +1281,24 @@
       {/if}
     </div>
   {:else}
-  <!-- Generous Top Hover Trigger for Caelestia Concave-Fillet Top Notch -->
-  {#if mode === 'none' && scrollPhase !== 'expanded'}
+  <!-- Separate Top Hover Zones for Notch & Window Controls -->
+  {#if (mode === 'none' && scrollPhase !== 'expanded') || mode === 'floating-window-controls'}
     <div
       class="top-notch-trigger"
+      class:expanded={mode === 'floating-window-controls'}
       data-top-notch-trigger
       role="presentation"
       onpointerenter={() => void window.aphrodite.openOverlay('floating-topbar')}
+    ></div>
+  {/if}
+
+  {#if (mode === 'none' && scrollPhase !== 'expanded') || mode === 'floating-topbar'}
+    <div
+      class="top-caption-trigger"
+      class:expanded={mode === 'floating-topbar'}
+      data-top-caption-trigger
+      role="presentation"
+      onpointerenter={() => void window.aphrodite.openOverlay('floating-window-controls')}
     ></div>
   {/if}
 
@@ -1220,6 +1316,8 @@
         onkeydown={handleDialogKeydown}
         onpointerenter={handleNotchPointerEnter}
         onpointerleave={handleNotchPointerLeave}
+        onpointerdown={handleNotchSurfaceDrag}
+        ondblclick={handleNotchSurfaceDblClick}
       >
         <svg class="notch-fillet left" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M 0 0 L 16 0 L 16 16 A 16 16 0 0 0 0 0 Z" />
@@ -1263,19 +1361,21 @@
           </button>
         </div>
 
-        <button
-          type="button"
-          class="notch-url-pill"
-          onclick={() => void window.aphrodite.openOverlay('command-edit')}
-          title={activeTab?.url || ''}
-        >
-          {#if activeDomainInfo.isSecure}
-            <Lock size={11.5} strokeWidth={2} class="island-icon secure" />
-          {:else}
-            <Globe size={11.5} strokeWidth={1.9} class="island-icon" />
-          {/if}
-          <span class="notch-url-domain">{activeDomainLabel}</span>
-        </button>
+        <div class="notch-center-slot">
+          <button
+            type="button"
+            class="notch-url-pill"
+            onclick={() => void window.aphrodite.openOverlay('command-edit')}
+            title={activeTab?.url || ''}
+          >
+            {#if activeDomainInfo.isSecure}
+              <Lock size={11.5} strokeWidth={2} class="island-icon secure" />
+            {:else}
+              <Globe size={11.5} strokeWidth={1.9} class="island-icon" />
+            {/if}
+            <span class="notch-url-domain">{activeDomainLabel}</span>
+          </button>
+        </div>
 
         <div class="notch-actions-group">
           {#if isWebTab && activeTab && !snapshot?.isIncognito}
@@ -1323,8 +1423,79 @@
     </div>
   {/if}
 
+  <!-- Independent Caelestia-Style Window Controls Capsule -->
+  {#if mode === 'floating-window-controls'}
+    <div class="caelestia-caption-wrap" role="presentation">
+      <div
+        class="caelestia-caption-notch"
+        class:light={!effectiveDark}
+        data-floating-window-controls
+        in:notchIn
+        out:notchOut
+        role="toolbar"
+        tabindex="-1"
+        aria-label={lang === 'en' ? 'Window Controls' : '창 제어'}
+        onkeydown={handleDialogKeydown}
+        onpointerenter={handleNotchPointerEnter}
+        onpointerleave={handleNotchPointerLeave}
+      >
+        <svg class="caption-fillet left" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+          <path d="M 0 0 L 14 0 L 14 14 A 14 14 0 0 0 0 0 Z" />
+        </svg>
+
+        <button
+          type="button"
+          class="notch-caption-btn"
+          title={copy.shell.minimize}
+          aria-label={copy.shell.minimize}
+          onclick={() => void window.aphrodite.minimizeWindow()}
+        >
+          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <line x1="0.5" y1="5" x2="9.5" y2="5" stroke="currentColor" stroke-width="1.1" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          class="notch-caption-btn"
+          title={snapshot?.isMaximized ? copy.shell.restore : copy.shell.maximize}
+          aria-label={snapshot?.isMaximized ? copy.shell.restore : copy.shell.maximize}
+          onclick={() => void window.aphrodite.toggleMaximizeWindow()}
+        >
+          {#if snapshot?.isMaximized}
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <rect x="0.75" y="2.75" width="6.5" height="6.5" fill="none" stroke="currentColor" stroke-width="1.05" />
+              <polyline points="2.75,2.75 2.75,0.75 9.25,0.75 9.25,7.25 7.25,7.25" fill="none" stroke="currentColor" stroke-width="1.05" />
+            </svg>
+          {:else}
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <rect x="0.75" y="0.75" width="8.5" height="8.5" fill="none" stroke="currentColor" stroke-width="1.05" />
+            </svg>
+          {/if}
+        </button>
+
+        <button
+          type="button"
+          class="notch-caption-btn close"
+          title={copy.shell.closeWindow}
+          aria-label={copy.shell.closeWindow}
+          onclick={() => void window.aphrodite.closeWindow()}
+        >
+          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <line x1="1" y1="1" x2="9" y2="9" stroke="currentColor" stroke-width="1.1" />
+            <line x1="9" y1="1" x2="1" y2="9" stroke="currentColor" stroke-width="1.1" />
+          </svg>
+        </button>
+
+        <svg class="caption-fillet right" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+          <path d="M 0 0 L 14 0 A 14 14 0 0 0 0 14 Z" />
+        </svg>
+      </div>
+    </div>
+  {/if}
+
   <!-- Backdrop for full-window overlays -->
-  {#if mode !== 'none' && mode !== 'floating-topbar'}
+  {#if mode !== 'none' && mode !== 'floating-topbar' && mode !== 'floating-window-controls'}
     <div
       class="overlay-backdrop"
       class:dim-command={isCommandMode}
@@ -2085,7 +2256,20 @@
   .dock-stage.side-right {
     justify-content: flex-end;
     padding-left: 0;
-    padding-right: 10px;
+  }
+
+  .dock-edge-sensor {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 16px;
+    pointer-events: auto;
+  }
+
+  .dock-stage.side-right .dock-edge-sensor {
+    left: auto;
+    right: 0;
   }
 
   .dock-cluster {
@@ -2095,6 +2279,29 @@
     align-items: center;
     pointer-events: auto;
     will-change: transform, opacity;
+    transition:
+      transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .dock-cluster.hidden {
+    transform: translate3d(calc(-100% - 24px), 0, 0) scale(0.92);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .dock-stage.side-right .dock-cluster.hidden {
+    transform: translate3d(calc(100% + 24px), 0, 0) scale(0.92);
+  }
+
+  .overlay-theme-root[data-animations="off"] .dock-cluster {
+    transition-duration: 0ms;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dock-cluster {
+      transition-duration: 0ms;
+    }
   }
 
   .dock-capsule {
@@ -2229,14 +2436,8 @@
   .dock-plus-slot {
     color: rgba(245, 245, 247, 0.88);
     transition:
-      background 130ms var(--ease-apple),
       color 130ms var(--ease-apple),
       transform 120ms var(--ease-press);
-  }
-
-  .dock-plus-slot:hover {
-    background: rgba(255, 255, 255, 0.10);
-    color: #ffffff;
   }
 
   .dock-plus-slot:active {
@@ -2245,11 +2446,6 @@
 
   .dock-stage.light .dock-plus-slot {
     color: rgba(29, 29, 31, 0.86);
-  }
-
-  .dock-stage.light .dock-plus-slot:hover {
-    background: rgba(0, 0, 0, 0.06);
-    color: #1d1d1f;
   }
 
   .dock-preview-card {
@@ -2383,9 +2579,26 @@
     top: 0;
     left: 50%;
     transform: translateX(-50%);
-    width: min(480px, 100vw);
-    height: 24px;
+    width: min(460px, calc(100vw - 340px));
+    height: 8px;
     pointer-events: auto;
+  }
+
+  .top-notch-trigger.expanded {
+    height: 14px;
+  }
+
+  .top-caption-trigger {
+    position: fixed;
+    top: 0;
+    right: 0;
+    width: 156px;
+    height: 8px;
+    pointer-events: auto;
+  }
+
+  .top-caption-trigger.expanded {
+    height: 14px;
   }
 
   :global(.island-icon) {
@@ -2410,13 +2623,13 @@
 
   .caelestia-notch {
     position: relative;
-    width: min(calc(100vw - 40px), 520px);
+    width: min(calc(100vw - 48px), 600px);
     height: 46px;
-    padding: 0 10px;
+    padding: 0 14px;
     display: grid;
-    grid-template-columns: 88px minmax(0, 1fr) 88px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
-    gap: 8px;
+    gap: 12px;
     border-radius: 0 0 20px 20px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.10);
     background: rgba(16, 16, 20, 0.94);
@@ -2424,6 +2637,87 @@
     box-shadow: 0 16px 38px rgba(0, 0, 0, 0.48);
     pointer-events: auto;
     will-change: transform, opacity;
+  }
+
+  .caelestia-caption-wrap {
+    position: fixed;
+    top: 0;
+    right: 16px;
+    pointer-events: none;
+  }
+
+  .caelestia-caption-notch {
+    position: relative;
+    height: 36px;
+    padding: 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    border-radius: 0 0 15px 15px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    background: rgba(16, 16, 20, 0.94);
+    backdrop-filter: var(--sheet-blur);
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.48);
+    pointer-events: auto;
+    will-change: transform, opacity;
+  }
+
+  .caelestia-caption-notch.light {
+    background: rgba(248, 248, 252, 0.95);
+    border-bottom-color: rgba(0, 0, 0, 0.09);
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.14);
+  }
+
+  .caption-fillet {
+    position: absolute;
+    top: 0;
+    width: 14px;
+    height: 14px;
+    fill: rgba(16, 16, 20, 0.94);
+    pointer-events: none;
+  }
+
+  .caelestia-caption-notch.light .caption-fillet {
+    fill: rgba(248, 248, 252, 0.95);
+  }
+
+  .caption-fillet.left {
+    left: -14px;
+  }
+
+  .caption-fillet.right {
+    right: -14px;
+  }
+
+  .notch-caption-btn {
+    width: 34px;
+    height: 26px;
+    border: none;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--ink-2);
+    display: grid;
+    place-items: center;
+    padding: 0;
+    cursor: pointer;
+    outline: none;
+    transition:
+      background 110ms ease,
+      color 110ms ease;
+  }
+
+  .notch-caption-btn:hover {
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--ink-1);
+  }
+
+  .caelestia-caption-notch.light .notch-caption-btn:hover {
+    background: rgba(0, 0, 0, 0.065);
+  }
+
+  .notch-caption-btn.close:hover {
+    background: #e81123;
+    color: #ffffff;
   }
 
   .caelestia-notch.light {
@@ -2530,8 +2824,16 @@
     cursor: default;
   }
 
+  .notch-center-slot {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100%;
+    min-width: 0;
+  }
+
   .notch-url-pill {
-    width: 100%;
+    width: min(100%, 228px);
     min-width: 0;
     height: 28px;
     padding: 0 11px;

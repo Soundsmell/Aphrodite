@@ -9,6 +9,9 @@ const TOP_BAR_HEIGHT_COMFORTABLE = 44;
 const OVERLAY_EXIT_MS = 200;
 const FLOATING_TOPBAR_EXIT_MS = 240;
 const DOCK_EXIT_MS = 220;
+const DOCK_IDLE_HIDE_MS = 2500;
+const DOCK_GLIDE_OUT_MS = 360;
+const DOCK_EDGE_SENSOR_W = 14;
 const TAB_Y_ANIM_MS = 180;
 const TAB_Y_TICK_MS = 16;
 
@@ -28,11 +31,16 @@ export class ViewCoordinator {
 
   private topBarScrollPhase: TopBarScrollPhase = 'expanded';
   private dockHoverOpen = false;
+  private dockEdgeRevealed = true;
+  private dockPointerInside = false;
+  private activeTabMediaPlaying = false;
   private dockTabCount = 0;
   private dockEssentialCount = 0;
 
   private hideOverlayTimer: NodeJS.Timeout | null = null;
   private hideDockTimer: NodeJS.Timeout | null = null;
+  private dockIdleTimer: NodeJS.Timeout | null = null;
+  private dockCollapseBoundsTimer: NodeJS.Timeout | null = null;
   private tabYAnimTimer: NodeJS.Timeout | null = null;
   private animatedTabY: number | null = null;
   private tabYAnimTarget: number | null = null;
@@ -47,7 +55,8 @@ export class ViewCoordinator {
 
   constructor(
     private readonly win: BrowserWindow,
-    private readonly onScrollPhaseChange?: () => void
+    private readonly onScrollPhaseChange?: () => void,
+    private readonly onDockStateChange?: () => void
   ) {
     this.dockView = this.createChromeView();
     this.overlayView = this.createChromeView();
@@ -93,6 +102,144 @@ export class ViewCoordinator {
     return this.dockHoverOpen;
   }
 
+  getDockEdgeRevealed(): boolean {
+    return this.dockEdgeRevealed;
+  }
+
+  private isAutoHideMode(settings: BrowserSettings): boolean {
+    return settings.sidebarMode !== 'expanded' && this.dockTabCount > 0;
+  }
+
+  private isDockAllowedOverlayMode(overlayMode: OverlayMode): boolean {
+    return (
+      overlayMode === 'none' ||
+      overlayMode === 'floating-topbar' ||
+      overlayMode === 'floating-window-controls'
+    );
+  }
+
+  private clearDockAutoHideTimers(): void {
+    if (this.dockIdleTimer) {
+      clearTimeout(this.dockIdleTimer);
+      this.dockIdleTimer = null;
+    }
+    if (this.dockCollapseBoundsTimer) {
+      clearTimeout(this.dockCollapseBoundsTimer);
+      this.dockCollapseBoundsTimer = null;
+    }
+  }
+
+  private scheduleDockIdleHide(): void {
+    if (this.dockIdleTimer) {
+      clearTimeout(this.dockIdleTimer);
+      this.dockIdleTimer = null;
+    }
+    this.dockIdleTimer = setTimeout(() => {
+      this.dockIdleTimer = null;
+      this.beginDockAutoHide();
+    }, DOCK_IDLE_HIDE_MS);
+  }
+
+  private beginDockAutoHide(): void {
+    if (this.disposed || this.win.isDestroyed() || !this.lastSettings) return;
+    this.clearDockAutoHideTimers();
+    if (!this.isAutoHideMode(this.lastSettings) || this.dockPointerInside) return;
+
+    this.dockEdgeRevealed = false;
+    this.dockHoverOpen = false;
+    this.onDockStateChange?.();
+
+    const delay = this.isReducedMotion(this.lastSettings) ? 0 : DOCK_GLIDE_OUT_MS;
+    if (delay === 0) {
+      const [winW, winH] = this.win.getContentSize();
+      this.applyDockBounds(this.lastSettings, this.lastOverlayMode, winW, winH);
+      return;
+    }
+
+    this.dockCollapseBoundsTimer = setTimeout(() => {
+      this.dockCollapseBoundsTimer = null;
+      if (!this.disposed && !this.win.isDestroyed() && this.lastSettings) {
+        const [winW, winH] = this.win.getContentSize();
+        this.applyDockBounds(this.lastSettings, this.lastOverlayMode, winW, winH);
+      }
+    }, delay);
+  }
+
+  setDockPointerInside(inside: boolean): void {
+    if (inside) {
+      this.clearDockAutoHideTimers();
+      this.dockPointerInside = true;
+      if (!this.dockEdgeRevealed) {
+        this.dockEdgeRevealed = true;
+        if (!this.disposed && !this.win.isDestroyed() && this.lastSettings) {
+          const [winW, winH] = this.win.getContentSize();
+          this.applyDockBounds(this.lastSettings, this.lastOverlayMode, winW, winH);
+        }
+        this.onDockStateChange?.();
+      }
+      return;
+    }
+
+    this.dockPointerInside = false;
+    if (this.dockIdleTimer) {
+      clearTimeout(this.dockIdleTimer);
+      this.dockIdleTimer = null;
+    }
+    if (
+      !this.disposed &&
+      !this.win.isDestroyed() &&
+      this.lastSettings &&
+      this.isAutoHideMode(this.lastSettings)
+    ) {
+      if (this.activeTabMediaPlaying) {
+        this.beginDockAutoHide();
+      } else {
+        this.scheduleDockIdleHide();
+      }
+    }
+  }
+
+  notifyActiveMediaPlaying(playing: boolean): void {
+    this.activeTabMediaPlaying = playing;
+    if (
+      playing &&
+      !this.dockPointerInside &&
+      !this.disposed &&
+      !this.win.isDestroyed() &&
+      this.lastSettings &&
+      this.isAutoHideMode(this.lastSettings) &&
+      this.dockEdgeRevealed
+    ) {
+      if (this.dockIdleTimer) {
+        clearTimeout(this.dockIdleTimer);
+        this.dockIdleTimer = null;
+      }
+      this.beginDockAutoHide();
+    }
+  }
+
+  peekDockBriefly(): void {
+    this.clearDockAutoHideTimers();
+    if (!this.dockEdgeRevealed) {
+      this.dockEdgeRevealed = true;
+      if (!this.disposed && !this.win.isDestroyed() && this.lastSettings) {
+        const [winW, winH] = this.win.getContentSize();
+        this.applyDockBounds(this.lastSettings, this.lastOverlayMode, winW, winH);
+      }
+      this.onDockStateChange?.();
+    }
+    if (
+      !this.activeTabMediaPlaying &&
+      !this.dockPointerInside &&
+      !this.disposed &&
+      !this.win.isDestroyed() &&
+      this.lastSettings &&
+      this.isAutoHideMode(this.lastSettings)
+    ) {
+      this.scheduleDockIdleHide();
+    }
+  }
+
   setDockHoverOpen(open: boolean): void {
     if (this.dockHoverOpen === open) return;
     this.dockHoverOpen = open;
@@ -125,6 +272,24 @@ export class ViewCoordinator {
     this.dockTabCount = nextTabs;
     this.dockEssentialCount = nextEssentials;
     if (!this.disposed && !this.win.isDestroyed() && this.lastSettings) {
+      if (!this.isAutoHideMode(this.lastSettings)) {
+        this.clearDockAutoHideTimers();
+        if (!this.dockEdgeRevealed) {
+          this.dockEdgeRevealed = true;
+          this.onDockStateChange?.();
+        }
+      } else if (
+        this.dockEdgeRevealed &&
+        !this.dockPointerInside &&
+        !this.dockIdleTimer &&
+        !this.dockCollapseBoundsTimer
+      ) {
+        if (this.activeTabMediaPlaying) {
+          this.beginDockAutoHide();
+        } else {
+          this.scheduleDockIdleHide();
+        }
+      }
       const [winW, winH] = this.win.getContentSize();
       this.applyDockBounds(this.lastSettings, this.lastOverlayMode, winW, winH);
     }
@@ -197,6 +362,7 @@ export class ViewCoordinator {
       clearTimeout(this.hideDockTimer);
       this.hideDockTimer = null;
     }
+    this.clearDockAutoHideTimers();
     this.stopTabYAnimation();
     this.activeTabView = null;
     for (const view of [this.overlayView, this.dockView]) {
@@ -299,12 +465,31 @@ export class ViewCoordinator {
 
     const reducedMotion = this.isReducedMotion(settings);
 
-    if (isFullscreen || (overlayMode !== 'none' && overlayMode !== 'floating-topbar')) {
+    if (isFullscreen || !this.isDockAllowedOverlayMode(overlayMode)) {
       if (this.hideDockTimer) {
         clearTimeout(this.hideDockTimer);
         this.hideDockTimer = null;
       }
       this.dockHoverOpen = false;
+    }
+
+    if (!this.isAutoHideMode(settings)) {
+      this.clearDockAutoHideTimers();
+      if (!this.dockEdgeRevealed) {
+        this.dockEdgeRevealed = true;
+        this.onDockStateChange?.();
+      }
+    } else if (
+      this.dockEdgeRevealed &&
+      !this.dockPointerInside &&
+      !this.dockIdleTimer &&
+      !this.dockCollapseBoundsTimer
+    ) {
+      if (this.activeTabMediaPlaying) {
+        this.beginDockAutoHide();
+      } else {
+        this.scheduleDockIdleHide();
+      }
     }
 
     const [winW, winH] = this.win.getContentSize();
@@ -324,7 +509,8 @@ export class ViewCoordinator {
       }
       const exitDelayMs = reducedMotion
         ? 0
-        : this.lastOverlayMode === 'floating-topbar'
+        : this.lastOverlayMode === 'floating-topbar' ||
+            this.lastOverlayMode === 'floating-window-controls'
           ? FLOATING_TOPBAR_EXIT_MS
           : OVERLAY_EXIT_MS;
       if (exitDelayMs === 0) {
@@ -359,17 +545,24 @@ export class ViewCoordinator {
     winW: number,
     winH: number
   ): Electron.Rectangle {
-    if (isFullscreen || (overlayMode !== 'none' && overlayMode !== 'floating-topbar')) {
+    if (isFullscreen || !this.isDockAllowedOverlayMode(overlayMode)) {
       return { x: 0, y: 0, width: 0, height: 0 };
     }
 
     const pad = Math.max(0, Math.round(settings.theme.padding));
+    const edgeOffset = pad + 6;
     const itemCount = this.dockTabCount + this.dockEssentialCount;
     const capsuleH = 8 + (1 + itemCount) * 48;
     const rawNaturalH = capsuleH + 24;
     const even = (n: number) => Math.ceil(n / 2) * 2;
     const isExpandedStage = this.dockHoverOpen || this.hideDockTimer !== null;
-    const width = isExpandedStage ? 360 : 76;
+    const isEdgeSensor =
+      this.isAutoHideMode(settings) && !this.dockEdgeRevealed && !this.dockCollapseBoundsTimer;
+    const width = isEdgeSensor
+      ? DOCK_EDGE_SENSOR_W
+      : isExpandedStage
+        ? edgeOffset + 360
+        : edgeOffset + 76;
     const tabTop =
       this.animatedTabY ??
       (this.topBarScrollPhase !== 'expanded' && !isFullscreen
@@ -377,7 +570,7 @@ export class ViewCoordinator {
         : Math.max(0, Math.round(this.currentTopBarH)) + pad);
     const availH = Math.max(96, winH - tabTop - pad);
     const height = even(Math.min(Math.max(96, availH - 24), Math.max(320, rawNaturalH)));
-    const x = this.sidebarPosition === 'right' ? Math.max(0, winW - pad - width - 6) : pad + 6;
+    const x = this.sidebarPosition === 'right' ? Math.max(0, winW - width) : 0;
     const y = Math.round(tabTop + Math.max(0, (availH - height) / 2));
     return { x, y, width, height };
   }
@@ -401,6 +594,11 @@ export class ViewCoordinator {
       return;
     }
 
+    if (overlayMode === 'floating-window-controls') {
+      this.setOverlayBoundsIfChanged(0, 0, winW, 56);
+      return;
+    }
+
     if (overlayMode !== 'none') {
       this.setOverlayBoundsIfChanged(0, 0, winW, winH);
       return;
@@ -412,9 +610,7 @@ export class ViewCoordinator {
     }
 
     if (this.topBarScrollPhase !== 'expanded' && this.activeTabView) {
-      const width = Math.max(0, Math.min(winW - 16, 480));
-      const x = Math.round(Math.max(0, winW / 2 - width / 2));
-      this.setOverlayBoundsIfChanged(x, 0, width, 24);
+      this.setOverlayBoundsIfChanged(0, 0, winW, 8);
       return;
     }
 

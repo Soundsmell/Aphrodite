@@ -60,6 +60,7 @@ export type OverlayMode =
   | 'command-edit'
   | 'hover-sidebar'
   | 'floating-topbar'
+  | 'floating-window-controls'
   | 'settings-modal'
   | 'quick-settings'
   | 'theme-studio'
@@ -256,6 +257,7 @@ export interface BrowserSnapshot {
   commandSeed?: string | null;
   topBarScrollPhase: TopBarScrollPhase;
   dockHoverOpen?: boolean;
+  dockEdgeRevealed?: boolean;
   isMaximized: boolean;
   isWindowFocused: boolean;
   isIncognito: boolean;
@@ -288,7 +290,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   language: 'system',
   autoCheckUpdates: true,
   essentialsEnabled: true,
-  sidebarMode: 'expanded',
+  sidebarMode: 'compact',
   searchEngine: 'google',
   customSearchEngineUrl: 'https://www.bing.com/search?q=%s',
   searchTooltipsEnabled: true,

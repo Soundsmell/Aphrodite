@@ -24,6 +24,7 @@ const VALID_OPEN_OVERLAY_MODES = new Set<Exclude<OverlayMode, 'none'>>([
   'command-edit',
   'hover-sidebar',
   'floating-topbar',
+  'floating-window-controls',
   'settings-modal',
   'quick-settings',
   'theme-studio',
@@ -337,8 +338,10 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     inst.viewCoordinator.previewSidebarWidth(Math.round(Math.min(340, Math.max(188, width))));
   });
 
-  handleTrusted(IPC_CHANNELS.SIDEBAR_SET, (_inst, _e, _mode: unknown) => {
-    ctx.stateStore.updateSettings({ sidebarMode: 'expanded' });
+  handleTrusted(IPC_CHANNELS.SIDEBAR_SET, (_inst, _e, mode: unknown) => {
+    if (mode !== 'expanded' && mode !== 'compact' && mode !== 'mini') return;
+    const nextMode = mode === 'mini' ? 'compact' : mode;
+    ctx.stateStore.updateSettings({ sidebarMode: nextMode });
     for (const item of ctx.instances.values()) {
       item.viewCoordinator.setDockHoverOpen(false);
       if (item.overlayMode === 'hover-sidebar') {
@@ -357,6 +360,10 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
   handleTrusted(IPC_CHANNELS.DOCK_SET_HOVER, (inst, _e, open: unknown) => {
     inst.viewCoordinator.setDockHoverOpen(Boolean(open));
     ctx.broadcastToInstance(inst);
+  });
+
+  handleTrusted(IPC_CHANNELS.DOCK_SET_REVEALED, (inst, _e, revealed: unknown) => {
+    inst.viewCoordinator.setDockPointerInside(Boolean(revealed));
   });
 
   handleTrusted(IPC_CHANNELS.OVERLAY_OPEN, (inst, _e, mode: unknown, seed?: unknown) => {
@@ -775,6 +782,9 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     ctx.setOverlayMode(inst, 'none');
     inst.windowManager.toggleFullscreen();
   });
+  handleTrusted(IPC_CHANNELS.WINDOW_START_DRAG, (inst) => {
+    setImmediate(() => inst.windowManager.startNativeDrag());
+  });
   handleTrusted(IPC_CHANNELS.WINDOW_CLOSE, (inst) => inst.windowManager.close());
 
   handleTrusted(IPC_CHANNELS.APP_RELAUNCH, () => {
@@ -924,6 +934,21 @@ export function registerIpcHandlers(ctx: AppCoordinatorContext): () => void {
     const activeWc = activeTabId ? inst.tabManager.getTabWebContents(activeTabId) : null;
     if (!activeWc || activeWc.id !== event.sender.id) return;
     inst.tabManager.setScrollCollapsedForWcId(event.sender.id, Boolean(collapsed));
+  });
+
+  registerOn(IPC_CHANNELS.WEBVIEW_MEDIA_PLAYING, (event, playing: unknown) => {
+    if (
+      !event.sender ||
+      event.sender.isDestroyed() ||
+      event.senderFrame !== event.sender.mainFrame ||
+      ctx.isAnyUiWebContents(event.sender.id)
+    ) {
+      return;
+    }
+    ctx.resolveInstanceByWebviewWc(event.sender.id)?.tabManager.setTabDomMediaPlaying(
+      event.sender.id,
+      Boolean(playing)
+    );
   });
 
   return () => {

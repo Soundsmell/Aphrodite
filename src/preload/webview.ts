@@ -192,6 +192,39 @@ if (typeof window !== 'undefined') {
     window.addEventListener('popstate', resetScrollState, { passive: true });
     window.addEventListener('hashchange', resetScrollState, { passive: true });
     window.addEventListener('pageshow', resetScrollState, { passive: true });
+
+    let lastMediaPlaying = false;
+    const isMediaElementPlaying = (el: HTMLMediaElement): boolean => {
+      if (el.paused || el.ended || el.readyState < 2) return false;
+      if (el instanceof HTMLVideoElement) {
+        return el.videoWidth > 0 || el.getBoundingClientRect().width >= 120;
+      }
+      return true;
+    };
+    const updateMediaPlaying = (): void => {
+      let next = false;
+      const mediaEls = document.querySelectorAll<HTMLMediaElement>('video, audio');
+      for (const el of mediaEls) {
+        if (isMediaElementPlaying(el)) {
+          next = true;
+          break;
+        }
+      }
+      if (next !== lastMediaPlaying) {
+        lastMediaPlaying = next;
+        ipcRenderer.send(IPC_CHANNELS.WEBVIEW_MEDIA_PLAYING, next);
+      }
+    };
+    const resetMediaPlaying = (): void => {
+      if (lastMediaPlaying) {
+        lastMediaPlaying = false;
+        ipcRenderer.send(IPC_CHANNELS.WEBVIEW_MEDIA_PLAYING, false);
+      }
+    };
+    for (const evt of ['play', 'playing', 'pause', 'ended', 'emptied'] as const) {
+      window.addEventListener(evt, updateMediaPlaying, { capture: true, passive: true });
+    }
+    window.addEventListener('pagehide', resetMediaPlaying, { capture: true, passive: true });
   }
 
   if (window === window.top && isSecureAutofillOrigin()) {

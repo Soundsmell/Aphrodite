@@ -2,6 +2,22 @@
 
 All notable changes to Aphrodite are documented in this file.
 
+## [0.1.2] - 2027-01-02
+
+Aphrodite 0.1.2 refines the floating chrome with independent top-right hover window controls, native notch dragging, and an auto-hiding floating dock, alongside fixes for YouTube feed ad-slot gaps and dock button hover states.
+
+### New Features
+
+- Separate top-right hover window controls (`Minimize`, `Maximize`, `Close`) when the top bar is collapsed on scroll, independent of the center address notch.
+- Native window dragging from the empty grip space inside the center floating notch (with double-click to maximize/restore and zero misclicks on high-DPI mice).
+- Fluid auto-hiding floating dock that glides off-screen after 2.5 seconds of inactivity — and hides immediately without waiting whenever video or audio starts playing on the active tab (configurable between Auto-hide and Always Show in Settings).
+
+### Fixes
+
+- Fixed an empty black card gap appearing in the first slot of the YouTube Home feed when blocking in-feed ad slots.
+- Fixed overlapping double hover circles between the New Tab (`+`) button and the active tab in the floating dock.
+- Fixed the New Tab (`+`) button keeping a stuck hover state after opening a new site.
+
 ## [0.1.1] - 2027-01-02
 
 Aphrodite 0.1.1 introduces in-browser update checking and verification, full Korean and English localization, and targeted fixes for Settings controls and the floating dock.

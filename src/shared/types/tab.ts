@@ -9,6 +9,7 @@ export interface TabState {
   canGoBack: boolean;
   canGoForward: boolean;
   isAudioPlaying: boolean;
+  isMediaPlaying: boolean;
   isMuted: boolean;
   isEssential: boolean;
   isTransparentSite: boolean;

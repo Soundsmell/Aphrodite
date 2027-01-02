@@ -9,6 +9,10 @@ import { DEFAULT_THEME } from '@shared/types/theme';
 import { LocalStateStore } from '../storage/LocalStateStore';
 import type { AppCoordinatorContext, BrowserInstance } from '../types';
 import {
+  YOUTUBE_COSMETIC_CSS,
+  YOUTUBE_SCRIPTLET_SOURCE
+} from '../adblock/ScriptletCache';
+import {
   normalizeShortcut,
   sanitizeShortcutBindings,
   shortcutFromKeyboardEvent
@@ -674,11 +678,11 @@ export async function runSmokeSuite(
   dockWc.setBackgroundThrottling(false);
   ovWc.setBackgroundThrottling(false);
 
-  // 0. Default startup with 0 tabs: acrylic + always-on expanded floating dock + dockNewTabPosition='top' + glassOpacity >= 0.78 + Zero-Tab Clock Canvas + portal roots + migration v6
+  // 0. Default startup with 0 tabs: acrylic + compact auto-hide dock + dockNewTabPosition='top' + glassOpacity >= 0.78 + Zero-Tab Clock Canvas + portal roots + migration
   const initialSettings = ctx.stateStore.getSettings();
   const defaultsOk =
     initialSettings.theme.material === 'acrylic' &&
-    initialSettings.sidebarMode === 'expanded' &&
+    initialSettings.sidebarMode === 'compact' &&
     initialSettings.theme.dockNewTabPosition === 'top' &&
     initialSettings.theme.glassOpacity >= 0.78 &&
     initialSettings.commandDropdownDirection === 'down' &&
@@ -759,19 +763,19 @@ export async function runSmokeSuite(
     };
     const firstPassOk =
       migratedSettings.theme.material === 'acrylic' &&
-      migratedSettings.sidebarMode === 'expanded' &&
+      migratedSettings.sidebarMode === 'compact' &&
       migratedSettings.theme.dockNewTabPosition === 'top' &&
       migratedSettings.theme.scrollTopBarMode === 'fixed' &&
       Math.abs(migratedSettings.theme.glassOpacity - 0.62) < 0.01 &&
-      (persistedAfterMig.uiMigrationVersion ?? 0) >= 6 &&
+      (persistedAfterMig.uiMigrationVersion ?? 0) >= 8 &&
       persistedAfterMig.theme?.material === 'acrylic' &&
       persistedAfterMig.theme?.scrollTopBarMode === 'fixed' &&
       persistedAfterMig.theme?.dockNewTabPosition === 'top' &&
-      persistedAfterMig.sidebarMode === 'expanded' &&
+      persistedAfterMig.sidebarMode === 'compact' &&
       Math.abs((persistedAfterMig.theme?.glassOpacity ?? 0) - 0.62) < 0.01;
 
-    // Also verify v4 -> v6 preserves explicit valid user choices (mica, glassOpacity, dockNewTabPosition='bottom')
-    // while remapping legacy 'always-pill' -> 'dynamic-pill' and forcing sidebarMode='expanded'
+    // Also verify v4 -> v8 preserves explicit valid user choices (mica, glassOpacity, dockNewTabPosition='bottom')
+    // while remapping legacy 'always-pill' -> 'dynamic-pill' and migrating sidebarMode='compact'
     fs.writeFileSync(
       legacyPath,
       JSON.stringify(
@@ -795,7 +799,7 @@ export async function runSmokeSuite(
     const preservedUserSettings = preservedUserStore.getSettings();
     const preserveExplicitPassOk =
       preservedUserSettings.theme.material === 'mica' &&
-      preservedUserSettings.sidebarMode === 'expanded' &&
+      preservedUserSettings.sidebarMode === 'compact' &&
       preservedUserSettings.theme.scrollTopBarMode === 'dynamic-pill' &&
       preservedUserSettings.theme.dockNewTabPosition === 'bottom' &&
       Math.abs(preservedUserSettings.theme.glassOpacity - 0.55) < 0.01;
@@ -815,7 +819,7 @@ export async function runSmokeSuite(
     const reloadedSettings = reloadedStore.getSettings();
     const secondPassOk =
       reloadedSettings.theme.material === 'tabbed' &&
-      reloadedSettings.sidebarMode === 'expanded' &&
+      reloadedSettings.sidebarMode === 'compact' &&
       reloadedSettings.theme.dockNewTabPosition === 'bottom' &&
       Math.abs(reloadedSettings.theme.glassOpacity - 0.55) < 0.01;
 
@@ -1286,9 +1290,14 @@ export async function runSmokeSuite(
   const fullscreenOk = enteredFs && exitedFs;
 
   // 1a. Create tab, verify z-order (activeTabView < dockView < overlayView), full-width webpage (stageLeft === pad) in ALL modes
+  // Use sidebarMode: 'expanded' for static dock geometry checks (compact auto-hide is tested separately in dockAutoHideAndMediaOk)
+  ctx.stateStore.updateSettings({ sidebarMode: 'expanded' });
+  ctx.broadcastAllInstances();
   const createdTabId = await mainInst.tabManager.createTab(sampleDesignUrl, true);
   const activeTab = mainInst.tabManager.getActiveTab();
   const layoutPad = ctx.stateStore.getSettings().theme.padding;
+  const expectedDockRestW = layoutPad + 6 + 76;
+  const expectedDockHoverW = layoutPad + 6 + 360;
   const tabAttached = Boolean(
     createdTabId &&
       mainInst.tabManager.getActiveTabId() === createdTabId &&
@@ -1379,7 +1388,7 @@ export async function runSmokeSuite(
     return Boolean(activeSafariDiag.ok);
   }, 1500);
 
-  // Dedicated dockView tight bounding box in visible 'expanded' mode (width <= 80, x <= 24, vertically centered in webpage canvas)
+  // Dedicated dockView tight bounding box in visible 'expanded' mode (width <= expectedDockRestW + 4, x <= 24, vertically centered in webpage canvas)
   let dockExpandedBoundsDiag: Record<string, unknown> | null = null;
   const dockExpandedBoundsOk = await waitForCondition(() => {
     const db = mainInst.viewCoordinator.dockView.getBounds();
@@ -1387,8 +1396,8 @@ export async function runSmokeSuite(
     const tabTop = activeTab?.view?.getBounds().y ?? compactTopBarY;
     const expectedCenterY = tabTop + (winH - tabTop - layoutPad) / 2;
     const centerDelta = Math.abs(db.y + db.height / 2 - expectedCenterY);
-    dockExpandedBoundsDiag = { db, winH, tabTop, expectedCenterY, centerDelta };
-    return db.width > 0 && db.width <= 80 && db.x <= 24 && centerDelta <= 2;
+    dockExpandedBoundsDiag = { db, winH, tabTop, expectedCenterY, centerDelta, expectedDockRestW };
+    return db.width > 0 && db.width <= expectedDockRestW + 4 && db.x <= 24 && centerDelta <= 2;
   }, 1500);
 
   // Full-width webpage in 'right' sidebarPosition & 'compact' mode & 'comfortable' density
@@ -1401,14 +1410,14 @@ export async function runSmokeSuite(
       bounds &&
         bounds.x === layoutPad &&
         bounds.width === Math.max(0, winW - layoutPad * 2) &&
-        db.x >= winW - layoutPad - 84
+        db.x >= winW - expectedDockRestW - 4
     );
   }, 1500);
   await shellWc.executeJavaScript('window.aphrodite.updateTheme({ sidebarPosition: "left" })');
   const leftSidebarRestoredOk = await waitForCondition(() => {
     const bounds = activeTab?.view?.getBounds();
     const db = mainInst.viewCoordinator.dockView.getBounds();
-    return Boolean(bounds && bounds.x === layoutPad && db.x === layoutPad + 6);
+    return Boolean(bounds && bounds.x === layoutPad && db.x === 0 && db.width === expectedDockRestW);
   }, 1500);
   const sidebarPositionOk = rightSidebarOk && leftSidebarRestoredOk;
 
@@ -1521,24 +1530,23 @@ export async function runSmokeSuite(
   const topNotchTriggerOk = await waitForCondition(async () => {
     const ovBounds = mainInst.viewCoordinator.overlayView.getBounds();
     const winW = getWinContentW();
-    const expectedW = Math.min(winW - 16, 480);
-    const centerDelta = Math.abs(ovBounds.x + ovBounds.width / 2 - winW / 2);
     const triggerDom = Boolean(
       await ovWc.executeJavaScript('Boolean(document.querySelector("[data-top-notch-trigger]"))')
     );
-    topNotchTriggerDiag = { ovBounds, expectedW, centerDelta, triggerDom };
+    topNotchTriggerDiag = { ovBounds, winW, triggerDom };
     return (
       mainInst.viewCoordinator.getTopBarScrollPhase() === 'hover-lip' &&
+      ovBounds.x === 0 &&
       ovBounds.y === 0 &&
-      ovBounds.height === 24 &&
-      ovBounds.width === expectedW &&
-      centerDelta <= 2 &&
+      ovBounds.height === 8 &&
+      ovBounds.width === winW &&
       triggerDom
     );
   }, 1500);
 
-  // Verify setSidebarMode('compact') keeps always-on 'expanded' dock (no compact 20px hotzone)
-  await shellWc.executeJavaScript('window.aphrodite.setSidebarMode("compact")');
+  // Keep 'expanded' dock visible during static collapsed-topbar check
+  ctx.stateStore.updateSettings({ sidebarMode: 'expanded' });
+  ctx.broadcastToInstance(mainInst);
   let alwaysOnDockDiag: Record<string, unknown> | null = null;
   const alwaysOnDockWhileCollapsedOk = await waitForCondition(async () => {
     const db = mainInst.viewCoordinator.dockView.getBounds();
@@ -1562,7 +1570,7 @@ export async function runSmokeSuite(
       ctx.stateStore.getSettings().sidebarMode === 'expanded' &&
       !hasHotzone &&
       hasCapsule &&
-      db.width === 76 &&
+      db.width === expectedDockRestW &&
       tb?.x === layoutPad &&
       tb?.width === Math.max(0, winW - layoutPad * 2) &&
       tb?.y === layoutPad
@@ -1596,7 +1604,7 @@ export async function runSmokeSuite(
       }
       const r = notch.getBoundingClientRect();
       return {
-        ok: r.height >= 40 && r.height <= 52 && r.width <= 540,
+        ok: r.height >= 40 && r.height <= 52 && r.width <= 604,
         width: Number(r.width.toFixed(1)),
         height: Number(r.height.toFixed(1)),
         hasLeftFillet: true,
@@ -1641,7 +1649,7 @@ export async function runSmokeSuite(
   ctx.setOverlayMode(mainInst, 'floating-topbar');
   await waitForCondition(() => mainInst.overlayMode === 'floating-topbar', 1000);
   mainInst.viewCoordinator.setDockHoverOpen(true);
-  await waitForCondition(() => mainInst.viewCoordinator.dockView.getBounds().width === 360, 1000);
+  await waitForCondition(() => mainInst.viewCoordinator.dockView.getBounds().width === expectedDockHoverW, 1000);
 
   mainInst.windowManager.win.emit('blur');
   await waitForPaint(320);
@@ -1658,8 +1666,8 @@ export async function runSmokeSuite(
     return (
       mainInst.overlayMode === 'none' &&
       !mainInst.viewCoordinator.getDockHoverOpen() &&
-      ovBounds.height === 24 &&
-      db.width === 76
+      ovBounds.height === 8 &&
+      db.width === expectedDockRestW
     );
   }, 1500);
 
@@ -1911,18 +1919,18 @@ export async function runSmokeSuite(
   })();
 
   // Verify Organic Tab Hover Preview ([data-dock-preview]):
-  //   - Hovering tab slot expands dockView to width === 360 with zero screen Y shift of .dock-capsule
+  //   - Hovering tab slot expands dockView to width === expectedDockHoverW with zero screen Y shift of .dock-capsule
   //   - Renders [data-dock-preview] with title + domain + live JPEG thumbnail (or clean fallback)
-  //   - Leaving .dock-capsule shrinks dockView back to 76px after exit animation
+  //   - Leaving .dock-capsule shrinks dockView back to expectedDockRestW after exit animation
   let dockHoverPreviewDiag: Record<string, unknown> | null = null;
   const dockHoverPreviewOk = await (async () => {
-    // Ensure we start cleanly at rest (width === 76)
+    // Ensure we start cleanly at rest (width === expectedDockRestW)
     await dockWc.executeJavaScript(`(() => {
       const capsule = document.querySelector('.dock-capsule');
       capsule?.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true, cancelable: true }));
     })()`);
     const restedBefore = await waitForCondition(
-      () => mainInst.viewCoordinator.dockView.getBounds().width === 76,
+      () => mainInst.viewCoordinator.dockView.getBounds().width === expectedDockRestW,
       1500
     );
     await waitForPaint(100);
@@ -1961,7 +1969,7 @@ export async function runSmokeSuite(
 
     const expandedOk = await waitForCondition(async () => {
       const db = mainInst.viewCoordinator.dockView.getBounds();
-      if (db.width !== 360) return false;
+      if (db.width !== expectedDockHoverW) return false;
       previewDom = (await dockWc.executeJavaScript(`(() => {
         const card = document.querySelector('[data-dock-preview]');
         const cr = document.querySelector('.dock-capsule')?.getBoundingClientRect();
@@ -1999,7 +2007,7 @@ export async function runSmokeSuite(
     const dockVerticalBoundsInvariantOk =
       restBounds.y === expandedBounds.y && restBounds.height === expandedBounds.height;
 
-    // Leave .dock-capsule and wait for shrink back to 76px after exit animation
+    // Leave .dock-capsule and wait for shrink back to expectedDockRestW after exit animation
     await dockWc.executeJavaScript(`(() => {
       const capsule = document.querySelector('.dock-capsule');
       capsule?.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true, cancelable: true }));
@@ -2007,7 +2015,7 @@ export async function runSmokeSuite(
     const shrunkOk = await waitForCondition(
       async () =>
         !mainInst.viewCoordinator.getDockHoverOpen() &&
-        mainInst.viewCoordinator.dockView.getBounds().width === 76 &&
+        mainInst.viewCoordinator.dockView.getBounds().width === expectedDockRestW &&
         Boolean(
           await dockWc.executeJavaScript('!document.querySelector("[data-dock-preview]")')
         ),
@@ -2045,7 +2053,7 @@ export async function runSmokeSuite(
     const openedBeforeSettings = await waitForCondition(
       () =>
         mainInst.viewCoordinator.getDockHoverOpen() &&
-        mainInst.viewCoordinator.dockView.getBounds().width === 360,
+        mainInst.viewCoordinator.dockView.getBounds().width === expectedDockHoverW,
       1000
     );
     ctx.setOverlayMode(mainInst, 'settings-modal');
@@ -2059,7 +2067,7 @@ export async function runSmokeSuite(
     const restoredAfterSettings = await waitForCondition(
       () =>
         !mainInst.viewCoordinator.getDockHoverOpen() &&
-        mainInst.viewCoordinator.dockView.getBounds().width === 76,
+        mainInst.viewCoordinator.dockView.getBounds().width === expectedDockRestW,
       1000
     );
 
@@ -2067,7 +2075,7 @@ export async function runSmokeSuite(
     const openedBeforeCommand = await waitForCondition(
       () =>
         mainInst.viewCoordinator.getDockHoverOpen() &&
-        mainInst.viewCoordinator.dockView.getBounds().width === 360,
+        mainInst.viewCoordinator.dockView.getBounds().width === expectedDockHoverW,
       1000
     );
     ctx.setOverlayMode(mainInst, 'command-new');
@@ -2081,7 +2089,7 @@ export async function runSmokeSuite(
     const restoredAfterCommand = await waitForCondition(
       () =>
         !mainInst.viewCoordinator.getDockHoverOpen() &&
-        mainInst.viewCoordinator.dockView.getBounds().width === 76,
+        mainInst.viewCoordinator.dockView.getBounds().width === expectedDockRestW,
       1000
     );
 
@@ -2175,12 +2183,13 @@ export async function runSmokeSuite(
     return slotRendered && zeroCloseButtonsOk && closedByRightClick;
   })();
 
-  // Verify cycleSidebarMode always keeps 'expanded' (always-on floating dock)
+  // Verify cycleSidebarMode toggles between 'expanded' and 'compact'
+  const beforeCycle = ctx.stateStore.getSettings().sidebarMode;
   ctx.cycleSidebarMode(mainInst);
-  const keptExpanded1 = ctx.stateStore.getSettings().sidebarMode === 'expanded';
+  const toggled1 = ctx.stateStore.getSettings().sidebarMode !== beforeCycle;
   ctx.cycleSidebarMode(mainInst);
-  const keptExpanded2 = ctx.stateStore.getSettings().sidebarMode === 'expanded';
-  const sidebarCycleOk = keptExpanded1 && keptExpanded2;
+  const restoredAfterCycle = ctx.stateStore.getSettings().sidebarMode === beforeCycle;
+  const sidebarCycleOk = toggled1 && restoredAfterCycle;
 
   const overlayPersistenceOk =
     zOrderAfterSwitch1 &&
@@ -2192,6 +2201,308 @@ export async function runSmokeSuite(
     sidebarCycleOk;
 
   await mainInst.tabManager.closeTab(secondSampleId);
+
+  // 1e. v0.1.2 regression: independentTopControlsOk
+  let independentTopControlsDiag: Record<string, unknown> | null = null;
+  const independentTopControlsOk = await (async () => {
+    mainInst.viewCoordinator.setScrollCollapsed(true, ctx.stateStore.getSettings());
+    ctx.broadcastToInstance(mainInst);
+
+    const triggersOk = await waitForCondition(async () => {
+      const ovBounds = mainInst.viewCoordinator.overlayView.getBounds();
+      if (ovBounds.height !== 8) return false;
+      const diag = (await ovWc.executeJavaScript(`(() => {
+        const notchTrig = document.querySelector('[data-top-notch-trigger]');
+        const captionTrig = document.querySelector('[data-top-caption-trigger]');
+        if (!notchTrig || !captionTrig) return { ok: false, hasNotch: Boolean(notchTrig), hasCaption: Boolean(captionTrig) };
+        const nr = notchTrig.getBoundingClientRect();
+        const cr = captionTrig.getBoundingClientRect();
+        const nonOverlapping = nr.right <= cr.left || cr.right <= nr.left;
+        return {
+          ok: nonOverlapping && nr.width > 0 && cr.width > 0,
+          nr: { left: nr.left, right: nr.right },
+          cr: { left: cr.left, right: cr.right }
+        };
+      })()`)) as { ok: boolean };
+      return diag.ok;
+    }, 1500);
+
+    ctx.setOverlayMode(mainInst, 'floating-topbar');
+    const floatingTopbarDiag = await (async () => {
+      let last: Record<string, unknown> = {};
+      const ok = await waitForCondition(async () => {
+        const res = (await ovWc.executeJavaScript(`(() => {
+          const notch = document.querySelector('.caelestia-notch');
+          const winCtrl = document.querySelector('[data-floating-window-controls]');
+          const nav = notch?.querySelector('.notch-nav-group');
+          const pill = notch?.querySelector('.notch-url-pill');
+          const actions = notch?.querySelector('.notch-actions-group');
+          if (!notch || winCtrl || !nav || !pill || !actions) {
+            return { ok: false, hasNotch: Boolean(notch), hasWinCtrl: Boolean(winCtrl) };
+          }
+          const notchR = notch.getBoundingClientRect();
+          const navR = nav.getBoundingClientRect();
+          const pillR = pill.getBoundingClientRect();
+          const actionsR = actions.getBoundingClientRect();
+          const leftGap = pillR.left - navR.right;
+          const rightGap = actionsR.left - pillR.right;
+          const midY = notchR.top + notchR.height / 2;
+          const leftHit = document.elementFromPoint(navR.right + leftGap / 2, midY);
+          const rightHit = document.elementFromPoint(pillR.right + rightGap / 2, midY);
+          const leftHitValid = Boolean(leftHit && !leftHit.closest('button') && leftHit.closest('.caelestia-notch'));
+          const rightHitValid = Boolean(rightHit && !rightHit.closest('button') && rightHit.closest('.caelestia-notch'));
+          return {
+            ok: leftGap >= 60 && rightGap >= 60 && leftHitValid && rightHitValid,
+            leftGap: Number(leftGap.toFixed(1)),
+            rightGap: Number(rightGap.toFixed(1)),
+            leftHitValid,
+            rightHitValid
+          };
+        })()`)) as Record<string, unknown> & { ok: boolean };
+        last = res;
+        return res.ok;
+      }, 1500);
+      return { ok, ...last };
+    })();
+
+    ctx.setOverlayMode(mainInst, 'floating-window-controls');
+    const floatingWindowControlsDiag = await (async () => {
+      let last: Record<string, unknown> = {};
+      const ok = await waitForCondition(async () => {
+        const res = (await ovWc.executeJavaScript(`(() => {
+          const winCtrl = document.querySelector('[data-floating-window-controls]');
+          const notch = document.querySelector('.caelestia-notch');
+          const btns = winCtrl ? winCtrl.querySelectorAll('button.notch-caption-btn').length : 0;
+          return {
+            ok: Boolean(winCtrl) && !notch && btns === 3,
+            hasWinCtrl: Boolean(winCtrl),
+            hasNotch: Boolean(notch),
+            btns
+          };
+        })()`)) as Record<string, unknown> & { ok: boolean };
+        last = res;
+        return res.ok;
+      }, 1500);
+      return { ok, ...last };
+    })();
+
+    ctx.setOverlayMode(mainInst, 'none');
+    mainInst.viewCoordinator.setScrollCollapsed(false, ctx.stateStore.getSettings());
+    ctx.broadcastToInstance(mainInst);
+    await waitForCondition(
+      () => mainInst.viewCoordinator.getTopBarScrollPhase() === 'expanded' && mainInst.overlayMode === 'none',
+      1500
+    );
+
+    independentTopControlsDiag = {
+      triggersOk,
+      floatingTopbarDiag,
+      floatingWindowControlsDiag
+    };
+    return triggersOk && Boolean(floatingTopbarDiag.ok) && Boolean(floatingWindowControlsDiag.ok);
+  })();
+
+  // 1f. v0.1.2 regression: dockAutoHideAndMediaOk
+  let dockAutoHideAndMediaDiag: Record<string, unknown> | null = null;
+  const dockAutoHideAndMediaOk = await (async () => {
+    ctx.stateStore.updateSettings({ sidebarMode: 'compact' });
+    ctx.broadcastToInstance(mainInst);
+    await waitForCondition(() => ctx.stateStore.getSettings().sidebarMode === 'compact', 1000);
+
+    mainInst.viewCoordinator.setDockPointerInside(true);
+    const revealedInitially = await waitForCondition(
+      () =>
+        mainInst.viewCoordinator.getDockEdgeRevealed() === true &&
+        mainInst.viewCoordinator.dockView.getBounds().width >= 82,
+      1500
+    );
+
+    mainInst.viewCoordinator.setDockPointerInside(false);
+    mainInst.viewCoordinator.notifyActiveMediaPlaying(true);
+    const immediateHideOk = await waitForCondition(
+      () => mainInst.viewCoordinator.getDockEdgeRevealed() === false,
+      90,
+      10
+    );
+
+    await waitForPaint(420);
+    const collapsedBounds = mainInst.viewCoordinator.dockView.getBounds();
+    const collapsedSensorOk = collapsedBounds.width === 14;
+
+    mainInst.viewCoordinator.setDockPointerInside(true);
+    const reRevealedOk = await waitForCondition(
+      () =>
+        mainInst.viewCoordinator.getDockEdgeRevealed() === true &&
+        mainInst.viewCoordinator.dockView.getBounds().width >= 82,
+      1500
+    );
+    const revealedBounds = mainInst.viewCoordinator.dockView.getBounds();
+    const zeroVerticalJumpOk =
+      revealedBounds.y === collapsedBounds.y && revealedBounds.height === collapsedBounds.height;
+
+    mainInst.viewCoordinator.notifyActiveMediaPlaying(false);
+    mainInst.viewCoordinator.setDockPointerInside(false);
+    ctx.stateStore.updateSettings({ sidebarMode: 'expanded' });
+    ctx.broadcastToInstance(mainInst);
+    await waitForCondition(
+      () =>
+        ctx.stateStore.getSettings().sidebarMode === 'expanded' &&
+        mainInst.viewCoordinator.dockView.getBounds().width === expectedDockRestW,
+      1500
+    );
+
+    dockAutoHideAndMediaDiag = {
+      revealedInitially,
+      immediateHideOk,
+      collapsedBounds,
+      collapsedSensorOk,
+      reRevealedOk,
+      revealedBounds,
+      zeroVerticalJumpOk
+    };
+    return (
+      revealedInitially &&
+      immediateHideOk &&
+      collapsedSensorOk &&
+      reRevealedOk &&
+      zeroVerticalJumpOk
+    );
+  })();
+
+  // 1g. v0.1.2 regression: dockPlusUnifiedPillOk
+  let dockPlusUnifiedPillDiag: Record<string, unknown> | null = null;
+  const dockPlusUnifiedPillOk = await (async () => {
+    const countBefore = mainInst.tabManager.getTabs().length;
+    await dockWc.executeJavaScript(`(() => {
+      const plus = document.querySelector('[data-dock-plus]');
+      plus?.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true, cancelable: true }));
+    })()`);
+
+    let hoverDiag: Record<string, unknown> = {};
+    const plusHoverOk = await waitForCondition(async () => {
+      const res = (await dockWc.executeJavaScript(`(() => {
+        const plus = document.querySelector('[data-dock-plus]');
+        const pill = document.querySelector('[data-dock-pill]');
+        if (!plus || !pill) return { ok: false, hasPlus: Boolean(plus), hasPill: Boolean(pill) };
+        const bg = getComputedStyle(plus).backgroundColor;
+        const pr = plus.getBoundingClientRect();
+        const pillR = pill.getBoundingClientRect();
+        const plusCenterY = pr.top + pr.height / 2;
+        const pillCenterY = pillR.top + pillR.height / 2;
+        return {
+          ok: bg === 'rgba(0, 0, 0, 0)' && Math.abs(pillCenterY - plusCenterY) <= 2,
+          bg,
+          plusCenterY: Number(plusCenterY.toFixed(1)),
+          pillCenterY: Number(pillCenterY.toFixed(1))
+        };
+      })()`)) as Record<string, unknown> & { ok: boolean };
+      hoverDiag = res;
+      return res.ok;
+    }, 1500);
+
+    await dockWc.executeJavaScript(`(() => {
+      const plus = document.querySelector('[data-dock-plus]');
+      plus?.click();
+    })()`);
+    const commandOpened = await waitForCondition(() => mainInst.overlayMode === 'command-new', 1500);
+
+    ovWc.focus();
+    await ovWc.insertText(`${fixtureServer.baseUrl}/linear`);
+    await waitForCondition(
+      async () =>
+        Boolean(
+          await ovWc.executeJavaScript(
+            `document.querySelector('.command-input')?.value?.includes('/linear')`
+          )
+        ),
+      1500
+    );
+    await ovWc.executeJavaScript(`(() => {
+      const form = document.querySelector('.command-capsule');
+      form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    })()`);
+
+    const navigatedToNewTab = await waitForCondition(
+      () =>
+        mainInst.tabManager.getTabs().length === countBefore + 1 &&
+        mainInst.overlayMode === 'none',
+      2500
+    );
+
+    let settledDiag: Record<string, unknown> = {};
+    const pillSettledOnActiveTabOk = await waitForCondition(async () => {
+      const res = (await dockWc.executeJavaScript(`(() => {
+        const plus = document.querySelector('[data-dock-plus]');
+        const activeSlot = document.querySelector('.dock-slot.active[data-dock-item]');
+        const pill = document.querySelector('[data-dock-pill]');
+        if (!plus || !activeSlot || !pill) return { ok: false };
+        const pr = plus.getBoundingClientRect();
+        const ar = activeSlot.getBoundingClientRect();
+        const pillR = pill.getBoundingClientRect();
+        const plusCenterY = pr.top + pr.height / 2;
+        const activeCenterY = ar.top + ar.height / 2;
+        const pillCenterY = pillR.top + pillR.height / 2;
+        return {
+          ok: Math.abs(pillCenterY - activeCenterY) <= 2 && Math.abs(pillCenterY - plusCenterY) > 10,
+          plusCenterY: Number(plusCenterY.toFixed(1)),
+          activeCenterY: Number(activeCenterY.toFixed(1)),
+          pillCenterY: Number(pillCenterY.toFixed(1))
+        };
+      })()`)) as Record<string, unknown> & { ok: boolean };
+      settledDiag = res;
+      return res.ok;
+    }, 1500);
+
+    const newActiveId = mainInst.tabManager.getActiveTabId();
+    if (newActiveId && newActiveId !== createdTabId) {
+      await mainInst.tabManager.closeTab(newActiveId);
+    }
+
+    dockPlusUnifiedPillDiag = {
+      plusHoverOk,
+      hoverDiag,
+      commandOpened,
+      navigatedToNewTab,
+      pillSettledOnActiveTabOk,
+      settledDiag
+    };
+    return plusHoverOk && commandOpened && navigatedToNewTab && pillSettledOnActiveTabOk;
+  })();
+
+  // 1h. v0.1.2 regression: youtubeGridAdCleanOk
+  let youtubeGridAdCleanDiag: Record<string, unknown> | null = null;
+  const youtubeGridAdCleanOk = await (async () => {
+    const hasCssHasRule = YOUTUBE_COSMETIC_CSS.includes('ytd-rich-item-renderer:has(');
+    const ytTestTabId = await mainInst.tabManager.createTab('about:blank', true);
+    if (!ytTestTabId) {
+      youtubeGridAdCleanDiag = { hasCssHasRule, created: false };
+      return false;
+    }
+    const ytTab = mainInst.tabManager.getActiveTab();
+    await waitForCondition(() => Boolean(ytTab && ytTab.state.id === ytTestTabId && !ytTab.state.isLoading), 2000);
+    let scriptletResult: { len: number; videoId: string | null } = { len: -1, videoId: null };
+    if (ytTab?.view && !ytTab.view.webContents.isDestroyed()) {
+      scriptletResult = (await ytTab.view.webContents.executeJavaScript(`(() => {
+        window.ytInitialData = {
+          richGridRenderer: {
+            contents: [
+              { richItemRenderer: { content: { adSlotRenderer: {} } } },
+              { richItemRenderer: { content: { videoRenderer: { videoId: 'v1' } } } }
+            ]
+          }
+        };
+        ${YOUTUBE_SCRIPTLET_SOURCE}
+        const contents = window.ytInitialData?.richGridRenderer?.contents ?? [];
+        return {
+          len: contents.length,
+          videoId: contents[0]?.richItemRenderer?.content?.videoRenderer?.videoId ?? null
+        };
+      })()`)) as { len: number; videoId: string | null };
+    }
+    await mainInst.tabManager.closeTab(ytTestTabId);
+    youtubeGridAdCleanDiag = { hasCssHasRule, scriptletResult };
+    return hasCssHasRule && scriptletResult.len === 1 && scriptletResult.videoId === 'v1';
+  })();
 
   // 2. Zen-style tab utilities: duplicate, reopen closed, Shift shortcuts, zoom, media perms
   const utilityUrl = 'https://example.com/zen-tab';
@@ -3501,6 +3812,10 @@ export async function runSmokeSuite(
     dockRightClickCloseOk,
     sidebarCycleOk,
     overlayPersistenceOk,
+    independentTopControlsOk,
+    dockAutoHideAndMediaOk,
+    dockPlusUnifiedPillOk,
+    youtubeGridAdCleanOk,
     duplicateOk,
     reopenOk,
     shiftDuplicateOk,
@@ -3592,6 +3907,12 @@ export async function runSmokeSuite(
         caelestiaNotchDiag,
         notchToSettingsDiag,
         blurDismissDiag
+      },
+      v012Regressions: {
+        independentTopControlsDiag,
+        dockAutoHideAndMediaDiag,
+        dockPlusUnifiedPillDiag,
+        youtubeGridAdCleanDiag
       },
       overlayPersistence: {
         zOrderAfterSwitch1,

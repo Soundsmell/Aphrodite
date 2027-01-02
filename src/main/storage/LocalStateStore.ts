@@ -41,7 +41,7 @@ import type {
 
 const COLOR_SCHEMES = new Set<ColorScheme>(['system', 'light', 'dark']);
 const MATERIALS = new Set<BackdropMaterial>(['acrylic', 'mica', 'tabbed', 'solid']);
-const CURRENT_UI_MIGRATION_VERSION = 7;
+const CURRENT_UI_MIGRATION_VERSION = 8;
 const APP_LANGUAGES = new Set<AppLanguage>(['system', 'ko', 'en']);
 const SCROLL_TOP_BAR_MODES = new Set<ScrollTopBarMode>(['dynamic-pill', 'always-pill', 'fixed']);
 const SIDEBAR_MODES = new Set<SidebarMode>(['expanded', 'mini', 'compact']);
@@ -801,7 +801,7 @@ export class LocalStateStore {
       ) {
         this.shouldClearLegacyEssentials = true;
       }
-      sanitized.sidebarMode = 'expanded';
+      sanitized.sidebarMode = 'compact';
       const rawTheme = (
         loaded.theme && typeof loaded.theme === 'object' ? loaded.theme : undefined
       ) as Partial<ThemeConfig> | undefined;
@@ -842,7 +842,6 @@ export class LocalStateStore {
     const merged: BrowserSettings = {
       ...this.settings,
       ...candidate,
-      sidebarMode: 'expanded',
       theme: {
         ...this.settings.theme,
         ...candidateTheme

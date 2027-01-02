@@ -268,6 +268,7 @@ if (!gotLock) {
       dockHoverOpen: isDock || isFull || effectiveAudience === 'overlay'
         ? inst.viewCoordinator.getDockHoverOpen()
         : false,
+      dockEdgeRevealed: inst.viewCoordinator.getDockEdgeRevealed(),
       isMaximized: inst.windowManager.isMaximized(),
       isWindowFocused: inst.windowManager.isWindowFocused(),
       isIncognito: inst.isIncognito,
@@ -451,7 +452,9 @@ if (!gotLock) {
   }
 
   function cycleSidebarMode(_inst: BrowserInstance): void {
-    stateStore.updateSettings({ sidebarMode: 'expanded' });
+    const currentMode = stateStore.getSettings().sidebarMode;
+    const nextMode = currentMode === 'expanded' ? 'compact' : 'expanded';
+    stateStore.updateSettings({ sidebarMode: nextMode });
     for (const item of instances.values()) {
       item.viewCoordinator.setDockHoverOpen(false);
       if (item.overlayMode === 'hover-sidebar') {
@@ -495,11 +498,19 @@ if (!gotLock) {
         )
     );
 
-    const viewCoordinator = new ViewCoordinator(windowManager.win, () => {
-      if (instRef && !instRef.windowManager.win.isDestroyed()) {
-        sendSnapshot(instRef, true);
+    const viewCoordinator = new ViewCoordinator(
+      windowManager.win,
+      () => {
+        if (instRef && !instRef.windowManager.win.isDestroyed()) {
+          sendSnapshot(instRef, true);
+        }
+      },
+      () => {
+        if (instRef && !instRef.windowManager.win.isDestroyed()) {
+          sendSnapshot(instRef, instRef.overlayMode !== 'none');
+        }
       }
-    });
+    );
 
     const tabManager = new TabManager({
       stateStore,

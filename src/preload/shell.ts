@@ -70,6 +70,7 @@ const api: AphroditeAPI = {
   previewSidebarWidth: (width) =>
     ipcRenderer.invoke(IPC_CHANNELS.SIDEBAR_WIDTH_PREVIEW, width),
   setDockHover: (open) => ipcRenderer.invoke(IPC_CHANNELS.DOCK_SET_HOVER, open),
+  setDockRevealed: (revealed) => ipcRenderer.invoke(IPC_CHANNELS.DOCK_SET_REVEALED, revealed),
   openOverlay: (mode, seed) => ipcRenderer.invoke(IPC_CHANNELS.OVERLAY_OPEN, mode, seed),
   closeOverlay: () => ipcRenderer.invoke(IPC_CHANNELS.OVERLAY_CLOSE),
   focusZeroTabSearch: () => ipcRenderer.invoke(IPC_CHANNELS.OVERLAY_FOCUS_STANDBY),
@@ -142,6 +143,7 @@ const api: AphroditeAPI = {
   minimizeWindow: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_MINIMIZE),
   toggleMaximizeWindow: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE),
   toggleFullscreenWindow: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_TOGGLE_FULLSCREEN),
+  startWindowDrag: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_START_DRAG),
   closeWindow: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_CLOSE),
   relaunchApp: () => ipcRenderer.invoke(IPC_CHANNELS.APP_RELAUNCH),
   quitApp: () => ipcRenderer.invoke(IPC_CHANNELS.APP_QUIT),

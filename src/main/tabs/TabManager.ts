@@ -30,6 +30,7 @@ interface InternalTab {
   isInternalSettings: boolean;
   lastActiveAt: number;
   hasDirtyForm: boolean;
+  domMediaPlaying: boolean;
   scrollCollapsed: boolean;
   pendingZoomRestore: number | null;
   lastZoomOrigin: string;
@@ -171,6 +172,26 @@ export class TabManager {
     tab.scrollCollapsed = collapsed;
     if (tab.state.id === this.activeTabId) {
       this.viewCoordinator.setScrollCollapsed(collapsed, this.stateStore.getSettings());
+    }
+  }
+
+  private syncTabMediaPlaying(tab: InternalTab): boolean {
+    const prev = tab.state.isMediaPlaying;
+    const next = tab.state.isAudioPlaying || tab.domMediaPlaying;
+    if (prev === next) return false;
+    tab.state.isMediaPlaying = next;
+    if (tab.state.id === this.activeTabId) {
+      this.viewCoordinator.notifyActiveMediaPlaying(next);
+    }
+    return true;
+  }
+
+  setTabDomMediaPlaying(wcId: number, playing: boolean): void {
+    const tab = this.getLiveTabByWcId(wcId);
+    if (!tab || tab.domMediaPlaying === playing) return;
+    tab.domMediaPlaying = playing;
+    if (this.syncTabMediaPlaying(tab)) {
+      this.onBroadcast();
     }
   }
 
@@ -402,6 +423,7 @@ export class TabManager {
     tab.view = view;
     this.tabIdByWcId.set(view.webContents.id, tab.state.id);
     tab.hasDirtyForm = false;
+    tab.domMediaPlaying = false;
     if (tab.state.isMuted) {
       view.webContents.setAudioMuted(true);
     }
@@ -442,6 +464,7 @@ export class TabManager {
       canGoBack: false,
       canGoForward: false,
       isAudioPlaying: false,
+      isMediaPlaying: false,
       isMuted: restored?.isMuted ?? false,
       isEssential: this.isUrlEssential(resolved),
       isTransparentSite: this.transparencyStore.isHostnameTransparent(resolved),
@@ -482,6 +505,7 @@ export class TabManager {
       isInternalSettings: false,
       lastActiveAt: Date.now(),
       hasDirtyForm: false,
+      domMediaPlaying: false,
       scrollCollapsed: false,
       pendingZoomRestore: Math.abs(targetZoom - 1) > 0.01 ? targetZoom : null,
       lastZoomOrigin: siteZoomKey(resolved),
@@ -517,6 +541,7 @@ export class TabManager {
         isInternalSettings: false,
         lastActiveAt: now,
         hasDirtyForm: false,
+        domMediaPlaying: false,
         scrollCollapsed: false,
         pendingZoomRestore: null,
         lastZoomOrigin: siteZoomKey(entry.url),
@@ -563,6 +588,7 @@ export class TabManager {
       this.getOverlayMode()
     );
     this.viewCoordinator.setScrollCollapsed(target.scrollCollapsed, this.stateStore.getSettings());
+    this.viewCoordinator.notifyActiveMediaPlaying(target.state.isMediaPlaying);
 
     if (wokeSleepingTab) {
       void this.loadTabUrl(target, target.state.url);
@@ -595,6 +621,8 @@ export class TabManager {
 
     target.state.isSleeping = true;
     target.state.isAudioPlaying = false;
+    target.domMediaPlaying = false;
+    target.state.isMediaPlaying = false;
     target.state.isLoading = false;
     target.state.loadingProgress = 0;
     this.destroyTabResources(target);
@@ -653,6 +681,7 @@ export class TabManager {
       } else {
         this.activeTabId = null;
         this.viewCoordinator.resetScrollPhase(this.stateStore.getSettings());
+        this.viewCoordinator.notifyActiveMediaPlaying(false);
         this.viewCoordinator.setActiveTabView(
           null,
           this.stateStore.getSettings(),
@@ -732,6 +761,9 @@ export class TabManager {
   }
 
   private destroyTabResources(target: InternalTab): void {
+    target.domMediaPlaying = false;
+    target.state.isAudioPlaying = false;
+    target.state.isMediaPlaying = false;
     const view = target.view;
     target.view = null;
     if (!view) return;
@@ -1127,6 +1159,8 @@ export class TabManager {
       tab.state.isLoading = false;
       tab.state.loadingProgress = 0;
       tab.state.isAudioPlaying = false;
+      tab.domMediaPlaying = false;
+      this.syncTabMediaPlaying(tab);
       this.onBroadcast();
     });
 
@@ -1264,6 +1298,8 @@ export class TabManager {
       tab.state.themeColor = null;
       tab.state.loadingProgress = Math.max(0.42, tab.state.loadingProgress);
       tab.hasDirtyForm = false;
+      tab.domMediaPlaying = false;
+      this.syncTabMediaPlaying(tab);
       tab.scrollCollapsed = false;
       this.transparencyStore.clearStaleKey(wcId);
       if (tab.state.id === this.activeTabId) {
@@ -1326,11 +1362,13 @@ export class TabManager {
 
     wc.on('media-started-playing', () => {
       tab.state.isAudioPlaying = true;
+      this.syncTabMediaPlaying(tab);
       this.onBroadcast();
     });
 
     wc.on('media-paused', () => {
       tab.state.isAudioPlaying = false;
+      this.syncTabMediaPlaying(tab);
       this.onBroadcast();
     });
 

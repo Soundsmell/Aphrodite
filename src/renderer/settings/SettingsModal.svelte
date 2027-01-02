@@ -739,6 +739,21 @@
 
           <div class="sp-section-title">{lang === 'en' ? 'Layout' : '레이아웃'}</div>
           <section class="sp-group">
+            <div class="sp-row">
+              <div class="sp-copy">
+                <div class="sp-title">{copy.settings.rows.sidebarMode.title}</div>
+                <div class="sp-desc">{copy.settings.rows.sidebarMode.description}</div>
+              </div>
+              <div class="seg-fit">
+                <SegmentedControl
+                  options={studio.sidebarModes}
+                  value={snapshot.settings.sidebarMode === 'expanded' ? 'expanded' : 'compact'}
+                  compact
+                  onchange={(id) => window.aphrodite.updateSettings({ sidebarMode: id })}
+                />
+              </div>
+            </div>
+
             <div class="sp-row stack-row">
               <div class="sp-copy">
                 <div class="sp-title">{copy.settings.rows.scrollTopBarMode.title}</div>

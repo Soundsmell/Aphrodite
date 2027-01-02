@@ -39,6 +39,7 @@ export const IPC_CHANNELS = {
   SIDEBAR_SET: 'aphrodite:sidebar:set',
   SIDEBAR_WIDTH_PREVIEW: 'aphrodite:sidebar:width-preview',
   DOCK_SET_HOVER: 'dock:set-hover',
+  DOCK_SET_REVEALED: 'aphrodite:dock:set-revealed',
   OVERLAY_OPEN: 'aphrodite:overlay:open',
   OVERLAY_CLOSE: 'aphrodite:overlay:close',
   OVERLAY_FOCUS_STANDBY: 'overlay:focus-standby',
@@ -100,12 +101,14 @@ export const IPC_CHANNELS = {
   WEBVIEW_PASSWORD_FIELD_FOCUS: 'aphrodite:webview:password-field-focus',
   WEBVIEW_FILL_CREDENTIAL: 'aphrodite:webview:fill-credential',
   WEBVIEW_SCROLL_STATE: 'aphrodite:webview:scroll-state',
+  WEBVIEW_MEDIA_PLAYING: 'aphrodite:webview:media-playing',
 
   WINDOW_NEW: 'aphrodite:window:new',
   WINDOW_NEW_INCOGNITO: 'aphrodite:window:new-incognito',
   WINDOW_MINIMIZE: 'aphrodite:window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'aphrodite:window:toggle-maximize',
   WINDOW_TOGGLE_FULLSCREEN: 'aphrodite:window:toggle-fullscreen',
+  WINDOW_START_DRAG: 'aphrodite:window:start-drag',
   WINDOW_CLOSE: 'aphrodite:window:close',
   APP_RELAUNCH: 'aphrodite:app:relaunch',
   APP_QUIT: 'aphrodite:app:quit',
@@ -143,6 +146,7 @@ export interface AphroditeAPI {
   setSidebarMode: (mode: SidebarMode) => Promise<void>;
   previewSidebarWidth: (width: number) => Promise<void>;
   setDockHover: (open: boolean) => Promise<void>;
+  setDockRevealed: (revealed: boolean) => Promise<void>;
   openOverlay: (mode: Exclude<OverlayMode, 'none'>, seed?: string) => Promise<void>;
   closeOverlay: () => Promise<void>;
   focusZeroTabSearch: () => Promise<void>;
@@ -205,6 +209,7 @@ export interface AphroditeAPI {
   minimizeWindow: () => Promise<void>;
   toggleMaximizeWindow: () => Promise<void>;
   toggleFullscreenWindow: () => Promise<void>;
+  startWindowDrag: () => Promise<void>;
   closeWindow: () => Promise<void>;
   relaunchApp: () => Promise<void>;
   quitApp: () => Promise<void>;

@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, screen, type Rectangle } from 'electron';
 import type { BackdropMaterial } from '@shared/types/theme';
-import { applyWin32WindowBackdrop } from './Win32Blur';
+import { applyWin32WindowBackdrop, startWin32NativeWindowDrag } from './Win32Blur';
 
 function resolveWindowBackgroundColor(material: BackdropMaterial, isDark: boolean): string {
   if (material === 'solid') {
@@ -270,6 +270,11 @@ export class WindowManager {
 
   minimize(): void {
     this.win.minimize();
+  }
+
+  startNativeDrag(): void {
+    if (this.win.isDestroyed() || this.isBrowserFullscreen || this.isHtmlFullscreen) return;
+    startWin32NativeWindowDrag(this.win);
   }
 
   toggleMaximize(): void {
