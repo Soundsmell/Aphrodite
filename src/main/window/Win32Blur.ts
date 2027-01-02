@@ -24,8 +24,7 @@ interface Win32Apis {
 }
 
 interface Win32DragApis {
-  releaseCapture: () => number;
-  sendMessageW: (hWnd: bigint, msg: number, wParam: bigint | number, lParam: bigint | number) => bigint | number;
+  getAsyncKeyState: (vKey: number) => number;
 }
 
 let cachedApis: Win32Apis | null | undefined;
@@ -62,12 +61,9 @@ function loadWin32DragApis(): Win32DragApis | null {
 
   try {
     const user32 = koffi.load('user32.dll');
-    const releaseCapture = user32.func('int32 __stdcall ReleaseCapture()');
-    const sendMessageW = user32.func(
-      'intptr_t __stdcall SendMessageW(uintptr_t hWnd, uint32 Msg, uintptr_t wParam, intptr_t lParam)'
-    );
+    const getAsyncKeyState = user32.func('int16 __stdcall GetAsyncKeyState(int32 vKey)');
 
-    cachedDragApis = { releaseCapture, sendMessageW };
+    cachedDragApis = { getAsyncKeyState };
     return cachedDragApis;
   } catch (err) {
     console.warn('[Win32Blur] Failed to bind Win32 drag APIs:', err);
@@ -134,18 +130,16 @@ export function applyWin32WindowBackdrop(
   }
 }
 
-const WM_NCLBUTTONDOWN = 0x00a1;
-const HTCAPTION = 2;
+const VK_LBUTTON = 0x01;
 
-export function startWin32NativeWindowDrag(win: BrowserWindow): void {
-  if (win.isDestroyed() || process.platform !== 'win32') return;
+export function isWin32LeftMouseButtonDown(): boolean {
+  if (process.platform !== 'win32') return false;
   const apis = loadWin32DragApis();
-  if (!apis) return;
+  if (!apis) return false;
   try {
-    const hwnd = getHwndValue(win);
-    apis.releaseCapture();
-    apis.sendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+    return (apis.getAsyncKeyState(VK_LBUTTON) & 0x8000) !== 0;
   } catch (err) {
-    console.warn('[Win32Blur] Native window drag warning:', err);
+    console.warn('[Win32Blur] GetAsyncKeyState warning:', err);
+    return false;
   }
 }

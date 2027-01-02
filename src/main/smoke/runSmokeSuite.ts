@@ -7,6 +7,7 @@ import { app, safeStorage } from 'electron';
 import { DEFAULT_ESSENTIALS } from '@shared/types/settings';
 import { DEFAULT_THEME } from '@shared/types/theme';
 import { LocalStateStore } from '../storage/LocalStateStore';
+import { computeCursorDragStep } from '../window/WindowManager';
 import type { AppCoordinatorContext, BrowserInstance } from '../types';
 import {
   YOUTUBE_COSMETIC_CSS,
@@ -652,7 +653,68 @@ async function captureSmokeScreenshots(
   ctx.setOverlayMode(mainInst, 'none');
   await waitForPaint(240);
 
-  console.log(`[Smoke] Captured 1 QA screenshot into ${screenshotDir}`);
+  // 2 & 3. Dark webpage + scroll collapsed: corner window controls & 336px center notch
+  const darkTabId = await mainInst.tabManager.createTab(`${fixtureBaseUrl}/sample`);
+  await waitForCondition(
+    () => {
+      const t = mainInst.tabManager.getActiveTab();
+      return Boolean(t?.view && !t.view.webContents.isLoading());
+    },
+    3000
+  );
+  await waitForPaint(260);
+
+  mainInst.viewCoordinator.setScrollCollapsed(true, ctx.stateStore.getSettings());
+  ctx.broadcastToInstance(mainInst);
+  await waitForCondition(
+    () => mainInst.viewCoordinator.getTopBarScrollPhase() === 'hover-lip',
+    1500
+  );
+  await waitForPaint(260);
+
+  ctx.setOverlayMode(mainInst, 'floating-window-controls');
+  await waitForCondition(
+    async () =>
+      mainInst.overlayMode === 'floating-window-controls' &&
+      Boolean(
+        await ovWc.executeJavaScript(
+          'Boolean(document.querySelector("[data-floating-window-controls]"))'
+        )
+      ),
+    1500
+  );
+  await waitForPaint(420);
+  await captureCompositedWindowPng(
+    ctx,
+    mainInst,
+    join(screenshotDir, '01-corner-window-controls.png')
+  );
+
+  ctx.setOverlayMode(mainInst, 'floating-topbar');
+  await waitForCondition(
+    async () =>
+      mainInst.overlayMode === 'floating-topbar' &&
+      Boolean(
+        await ovWc.executeJavaScript(
+          'Boolean(document.querySelector(".caelestia-notch .notch-url-pill"))'
+        )
+      ),
+    1500
+  );
+  await waitForPaint(420);
+  await captureCompositedWindowPng(
+    ctx,
+    mainInst,
+    join(screenshotDir, '02-center-notch-336.png')
+  );
+
+  ctx.setOverlayMode(mainInst, 'none');
+  mainInst.viewCoordinator.setScrollCollapsed(false, ctx.stateStore.getSettings());
+  ctx.broadcastToInstance(mainInst);
+  await mainInst.tabManager.closeTab(darkTabId);
+  await waitForPaint(200);
+
+  console.log(`[Smoke] Captured 3 QA screenshots into ${screenshotDir}`);
 }
 
 export async function runSmokeSuite(
@@ -1533,12 +1595,13 @@ export async function runSmokeSuite(
     const triggerDom = Boolean(
       await ovWc.executeJavaScript('Boolean(document.querySelector("[data-top-notch-trigger]"))')
     );
-    topNotchTriggerDiag = { ovBounds, winW, triggerDom };
+    const expectedHoverLipH = Math.max(10, Math.round(layoutPad) + 6);
+    topNotchTriggerDiag = { ovBounds, winW, triggerDom, expectedHoverLipH };
     return (
       mainInst.viewCoordinator.getTopBarScrollPhase() === 'hover-lip' &&
       ovBounds.x === 0 &&
       ovBounds.y === 0 &&
-      ovBounds.height === 8 &&
+      ovBounds.height === expectedHoverLipH &&
       ovBounds.width === winW &&
       triggerDom
     );
@@ -1603,10 +1666,28 @@ export async function runSmokeSuite(
         };
       }
       const r = notch.getBoundingClientRect();
+      const nav = notch.querySelector('.notch-nav-group');
+      const actions = notch.querySelector('.notch-actions-group');
+      const pillR = urlPill.getBoundingClientRect();
+      const navR = nav ? nav.getBoundingClientRect() : null;
+      const actionsR = actions ? actions.getBoundingClientRect() : null;
+      const leftGap = navR ? pillR.left - navR.right : 0;
+      const rightGap = actionsR ? actionsR.left - pillR.right : 0;
       return {
-        ok: r.height >= 40 && r.height <= 52 && r.width <= 604,
+        ok:
+          r.height >= 40 &&
+          r.height <= 52 &&
+          r.width <= 684 &&
+          Math.round(r.top) === ${layoutPad} &&
+          pillR.width >= 320 &&
+          leftGap >= 55 &&
+          rightGap >= 55,
+        top: Number(r.top.toFixed(1)),
         width: Number(r.width.toFixed(1)),
         height: Number(r.height.toFixed(1)),
+        pillWidth: Number(pillR.width.toFixed(1)),
+        leftGap: Number(leftGap.toFixed(1)),
+        rightGap: Number(rightGap.toFixed(1)),
         hasLeftFillet: true,
         hasRightFillet: true
       };
@@ -1617,7 +1698,7 @@ export async function runSmokeSuite(
       ovBounds.x === 0 &&
       ovBounds.y === 0 &&
       ovBounds.width === winW &&
-      ovBounds.height === 68 &&
+      ovBounds.height === 96 &&
       domDiag.ok
     );
   }, 1500);
@@ -1666,7 +1747,7 @@ export async function runSmokeSuite(
     return (
       mainInst.overlayMode === 'none' &&
       !mainInst.viewCoordinator.getDockHoverOpen() &&
-      ovBounds.height === 8 &&
+      ovBounds.height === Math.max(10, Math.round(layoutPad) + 6) &&
       db.width === expectedDockRestW
     );
   }, 1500);
@@ -2208,9 +2289,10 @@ export async function runSmokeSuite(
     mainInst.viewCoordinator.setScrollCollapsed(true, ctx.stateStore.getSettings());
     ctx.broadcastToInstance(mainInst);
 
+    const expectedHoverLipH = Math.max(10, Math.round(layoutPad) + 6);
     const triggersOk = await waitForCondition(async () => {
       const ovBounds = mainInst.viewCoordinator.overlayView.getBounds();
-      if (ovBounds.height !== 8) return false;
+      if (ovBounds.height !== expectedHoverLipH) return false;
       const diag = (await ovWc.executeJavaScript(`(() => {
         const notchTrig = document.querySelector('[data-top-notch-trigger]');
         const captionTrig = document.querySelector('[data-top-caption-trigger]');
@@ -2251,8 +2333,18 @@ export async function runSmokeSuite(
           const rightHit = document.elementFromPoint(pillR.right + rightGap / 2, midY);
           const leftHitValid = Boolean(leftHit && !leftHit.closest('button') && leftHit.closest('.caelestia-notch'));
           const rightHitValid = Boolean(rightHit && !rightHit.closest('button') && rightHit.closest('.caelestia-notch'));
+          const topAligned = Math.round(notchR.top) === ${layoutPad};
+          const pillWideEnough = pillR.width >= 320;
           return {
-            ok: leftGap >= 60 && rightGap >= 60 && leftHitValid && rightHitValid,
+            ok:
+              topAligned &&
+              pillWideEnough &&
+              leftGap >= 55 &&
+              rightGap >= 55 &&
+              leftHitValid &&
+              rightHitValid,
+            notchTop: Number(notchR.top.toFixed(1)),
+            pillWidth: Number(pillR.width.toFixed(1)),
             leftGap: Number(leftGap.toFixed(1)),
             rightGap: Number(rightGap.toFixed(1)),
             leftHitValid,
@@ -2266,22 +2358,54 @@ export async function runSmokeSuite(
     })();
 
     ctx.setOverlayMode(mainInst, 'floating-window-controls');
+    const winWForCaption = getWinContentW();
     const floatingWindowControlsDiag = await (async () => {
       let last: Record<string, unknown> = {};
       const ok = await waitForCondition(async () => {
+        const ovBounds = mainInst.viewCoordinator.overlayView.getBounds();
         const res = (await ovWc.executeJavaScript(`(() => {
           const winCtrl = document.querySelector('[data-floating-window-controls]');
           const notch = document.querySelector('.caelestia-notch');
+          const topLeftFillet = winCtrl?.querySelector('.caption-fillet.top-left');
+          const bottomRightFillet = winCtrl?.querySelector('.caption-fillet.bottom-right');
           const btns = winCtrl ? winCtrl.querySelectorAll('button.notch-caption-btn').length : 0;
+          if (!winCtrl || notch || !topLeftFillet || !bottomRightFillet || btns !== 3) {
+            return {
+              ok: false,
+              hasWinCtrl: Boolean(winCtrl),
+              hasNotch: Boolean(notch),
+              hasTopLeftFillet: Boolean(topLeftFillet),
+              hasBottomRightFillet: Boolean(bottomRightFillet),
+              btns
+            };
+          }
+          const rect = winCtrl.getBoundingClientRect();
+          const originParts = getComputedStyle(winCtrl).transformOrigin.split(/\\s+/).map(parseFloat);
+          const originX = originParts[0] ?? NaN;
+          const originY = originParts[1] ?? NaN;
+          const topAligned = Math.round(rect.top) === ${layoutPad};
+          const rightAligned = Math.round(${winWForCaption} - rect.right) === ${layoutPad};
+          const originTopRight =
+            Number.isFinite(originX) &&
+            Number.isFinite(originY) &&
+            originX >= rect.width - 1 &&
+            originY <= 1;
           return {
-            ok: Boolean(winCtrl) && !notch && btns === 3,
-            hasWinCtrl: Boolean(winCtrl),
-            hasNotch: Boolean(notch),
-            btns
+            ok: topAligned && rightAligned && originTopRight,
+            hasWinCtrl: true,
+            hasNotch: false,
+            hasTopLeftFillet: true,
+            hasBottomRightFillet: true,
+            btns,
+            rectTop: Number(rect.top.toFixed(1)),
+            rectRightGap: Number((${winWForCaption} - rect.right).toFixed(1)),
+            originX: Number(originX.toFixed(1)),
+            originY: Number(originY.toFixed(1)),
+            rectWidth: Number(rect.width.toFixed(1))
           };
         })()`)) as Record<string, unknown> & { ok: boolean };
-        last = res;
-        return res.ok;
+        last = { ovHeight: ovBounds.height, ...res };
+        return ovBounds.height === 92 && res.ok;
       }, 1500);
       return { ok, ...last };
     })();
@@ -2306,6 +2430,7 @@ export async function runSmokeSuite(
   let dockAutoHideAndMediaDiag: Record<string, unknown> | null = null;
   const dockAutoHideAndMediaOk = await (async () => {
     ctx.stateStore.updateSettings({ sidebarMode: 'compact' });
+    ctx.syncAllWindowsAppearance();
     ctx.broadcastToInstance(mainInst);
     await waitForCondition(() => ctx.stateStore.getSettings().sidebarMode === 'compact', 1000);
 
@@ -2343,6 +2468,7 @@ export async function runSmokeSuite(
     mainInst.viewCoordinator.notifyActiveMediaPlaying(false);
     mainInst.viewCoordinator.setDockPointerInside(false);
     ctx.stateStore.updateSettings({ sidebarMode: 'expanded' });
+    ctx.syncAllWindowsAppearance();
     ctx.broadcastToInstance(mainInst);
     await waitForCondition(
       () =>
@@ -3696,6 +3822,56 @@ export async function runSmokeSuite(
     })()`)
   );
 
+  const cursorDragStepOk = (() => {
+    const moveStep = computeCursorDragStep(
+      {
+        startCursor: { x: 400, y: 20 },
+        startBounds: { x: 100, y: 50, width: 1280, height: 820 },
+        wasMaximized: false,
+        lastX: 100,
+        lastY: 50,
+        moved: false
+      },
+      { x: 425, y: 37 },
+      null,
+      0
+    );
+    const unmaxOk =
+      moveStep.action === 'move' &&
+      moveStep.bounds.x === 125 &&
+      moveStep.bounds.y === 67;
+
+    const maxState = {
+      startCursor: { x: 640, y: 12 },
+      startBounds: { x: 0, y: 0, width: 1920, height: 1040 },
+      wasMaximized: true,
+      lastX: 0,
+      lastY: 0,
+      moved: false
+    };
+    const subThreshold = computeCursorDragStep(
+      maxState,
+      { x: 643, y: 16 },
+      { x: 100, y: 100, width: 1280, height: 820 },
+      0
+    );
+    const tearOff = computeCursorDragStep(
+      maxState,
+      { x: 646, y: 12 },
+      { x: 100, y: 100, width: 1280, height: 820 },
+      0
+    );
+    const maxTearOffOk =
+      subThreshold.action === 'none' &&
+      tearOff.action === 'tear-off' &&
+      !tearOff.nextState.wasMaximized &&
+      tearOff.nextState.moved &&
+      tearOff.bounds.width === 1280 &&
+      tearOff.bounds.height === 820;
+
+    return unmaxOk && maxTearOffOk;
+  })();
+
   // Step 3.3: Real Click Regression Test for Pinned Essential in dockView
   for (const t of [...mainInst.tabManager.getTabs()]) {
     await mainInst.tabManager.closeTab(t.id);
@@ -3843,6 +4019,7 @@ export async function runSmokeSuite(
     plusShortcutOk,
     shortcutDedupOk,
     dragRegionsOk,
+    cursorDragStepOk,
     glassSelectRealClickOk,
     glassColorPickerRealPointerOk,
     essentialRealClickOk,

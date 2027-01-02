@@ -590,12 +590,12 @@ export class ViewCoordinator {
 
   private applyOverlayBoundsForMode(overlayMode: OverlayMode, winW: number, winH: number): void {
     if (overlayMode === 'floating-topbar') {
-      this.setOverlayBoundsIfChanged(0, 0, winW, 68);
+      this.setOverlayBoundsIfChanged(0, 0, winW, 96);
       return;
     }
 
     if (overlayMode === 'floating-window-controls') {
-      this.setOverlayBoundsIfChanged(0, 0, winW, 56);
+      this.setOverlayBoundsIfChanged(0, 0, winW, 92);
       return;
     }
 
@@ -610,7 +610,8 @@ export class ViewCoordinator {
     }
 
     if (this.topBarScrollPhase !== 'expanded' && this.activeTabView) {
-      this.setOverlayBoundsIfChanged(0, 0, winW, 8);
+      const hoverTriggerH = Math.max(10, Math.round(this.currentPad) + 6);
+      this.setOverlayBoundsIfChanged(0, 0, winW, hoverTriggerH);
       return;
     }
 

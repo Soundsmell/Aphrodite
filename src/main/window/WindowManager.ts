@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { app, BrowserWindow, screen, type Rectangle } from 'electron';
 import type { BackdropMaterial } from '@shared/types/theme';
-import { applyWin32WindowBackdrop, startWin32NativeWindowDrag } from './Win32Blur';
+import { applyWin32WindowBackdrop, isWin32LeftMouseButtonDown } from './Win32Blur';
 
 function resolveWindowBackgroundColor(material: BackdropMaterial, isDark: boolean): string {
   if (material === 'solid') {
@@ -67,6 +67,84 @@ export function isAllowedRendererUrl(
   }
 }
 
+export interface CursorDragState {
+  startCursor: { x: number; y: number };
+  startBounds: Rectangle;
+  wasMaximized: boolean;
+  lastX: number;
+  lastY: number;
+  moved: boolean;
+}
+
+export type CursorDragStepResult =
+  | { action: 'none' }
+  | { action: 'tear-off'; nextState: CursorDragState; bounds: Rectangle }
+  | { action: 'move'; nextState: CursorDragState; bounds: Rectangle };
+
+export function computeCursorDragStep(
+  state: CursorDragState,
+  curCursor: { x: number; y: number },
+  restoredBounds: Rectangle | null,
+  workAreaY: number
+): CursorDragStepResult {
+  const dx = curCursor.x - state.startCursor.x;
+  const dy = curCursor.y - state.startCursor.y;
+
+  if (state.wasMaximized) {
+    if (Math.hypot(dx, dy) < 6) {
+      return { action: 'none' };
+    }
+    const restored = restoredBounds ?? { x: 0, y: 0, width: 1280, height: 820 };
+    const ratio = Math.min(
+      0.85,
+      Math.max(0.15, (state.startCursor.x - state.startBounds.x) / Math.max(1, state.startBounds.width))
+    );
+    const newX = Math.round(curCursor.x - restored.width * ratio);
+    const newY = Math.max(workAreaY, curCursor.y - 20);
+    const nextBounds: Rectangle = {
+      x: newX,
+      y: newY,
+      width: restored.width,
+      height: restored.height
+    };
+    return {
+      action: 'tear-off',
+      bounds: nextBounds,
+      nextState: {
+        startCursor: curCursor,
+        startBounds: nextBounds,
+        wasMaximized: false,
+        lastX: newX,
+        lastY: newY,
+        moved: true
+      }
+    };
+  }
+
+  const nextX = state.startBounds.x + dx;
+  const nextY = state.startBounds.y + dy;
+  if (nextX === state.lastX && nextY === state.lastY) {
+    return { action: 'none' };
+  }
+
+  const nextBounds: Rectangle = {
+    x: nextX,
+    y: nextY,
+    width: state.startBounds.width,
+    height: state.startBounds.height
+  };
+  return {
+    action: 'move',
+    bounds: nextBounds,
+    nextState: {
+      ...state,
+      lastX: nextX,
+      lastY: nextY,
+      moved: true
+    }
+  };
+}
+
 export class WindowManager {
   public readonly win: BrowserWindow;
   private restoreBounds: Rectangle | null = null;
@@ -80,12 +158,15 @@ export class WindowManager {
   private currentMaterial: BackdropMaterial;
   private currentDark: boolean;
   private appliedBackdropKey = '';
+  private nativeDragTimer: NodeJS.Timeout | null = null;
+  private nativeDragging = false;
 
   constructor(
     initialMaterial: BackdropMaterial,
     initialDark: boolean,
     private readonly onWindowStateChange: () => void,
-    private readonly onResize: () => void
+    private readonly onResize: () => void,
+    private readonly onNativeDragEnd?: () => void
   ) {
     this.currentMaterial = initialMaterial;
     this.currentDark = initialDark;
@@ -219,6 +300,18 @@ export class WindowManager {
       }
     });
 
+    this.win.on('closed', () => {
+      this.stopNativeDragTimer();
+    });
+
+  }
+
+  private stopNativeDragTimer(): void {
+    if (this.nativeDragTimer) {
+      clearInterval(this.nativeDragTimer);
+      this.nativeDragTimer = null;
+    }
+    this.nativeDragging = false;
   }
 
   private applyWindowBounds(target: Rectangle): void {
@@ -272,9 +365,57 @@ export class WindowManager {
     this.win.minimize();
   }
 
+  isNativeDragging(): boolean {
+    return this.nativeDragging;
+  }
+
   startNativeDrag(): void {
     if (this.win.isDestroyed() || this.isBrowserFullscreen || this.isHtmlFullscreen) return;
-    startWin32NativeWindowDrag(this.win);
+    if (!isWin32LeftMouseButtonDown()) return;
+
+    this.stopNativeDragTimer();
+    this.nativeDragging = true;
+
+    const startBounds = this.win.getBounds();
+    let state: CursorDragState = {
+      startCursor: screen.getCursorScreenPoint(),
+      startBounds,
+      wasMaximized: this.isMaximized(),
+      lastX: startBounds.x,
+      lastY: startBounds.y,
+      moved: false
+    };
+
+    this.nativeDragTimer = setInterval(() => {
+      if (this.win.isDestroyed() || !isWin32LeftMouseButtonDown()) {
+        this.stopNativeDragTimer();
+        if (!this.win.isDestroyed() && state.moved && !state.wasMaximized) {
+          const cur = screen.getCursorScreenPoint();
+          if (cur.y <= screen.getDisplayNearestPoint(cur).workArea.y + 3) {
+            this.toggleMaximize();
+          }
+        }
+        this.onNativeDragEnd?.();
+        return;
+      }
+
+      const cur = screen.getCursorScreenPoint();
+      const workAreaY = screen.getDisplayNearestPoint(cur).workArea.y;
+      const step = computeCursorDragStep(state, cur, this.restoreBounds, workAreaY);
+
+      if (step.action === 'tear-off') {
+        if (this.win.isMaximized()) {
+          this.win.unmaximize();
+        }
+        this.customMaximized = false;
+        state = step.nextState;
+        this.applyWindowBounds(step.bounds);
+      } else if (step.action === 'move') {
+        state = step.nextState;
+        this.win.setBounds(step.bounds);
+        this.restoreBounds = step.bounds;
+      }
+    }, 4);
   }
 
   toggleMaximize(): void {

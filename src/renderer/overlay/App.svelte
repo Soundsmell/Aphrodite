@@ -144,6 +144,36 @@
     };
   }
 
+  function cornerNotchIn(node: Element): TransitionConfig {
+    return {
+      duration: dockMotionDuration(320, node),
+      css: (t) => {
+        const s = springNotch(t);
+        const o = t >= 0.2 ? 1 : easeOutDock(Math.max(0, t / 0.2));
+        const x = (1 - s) * 45;
+        const y = (1 - s) * -45;
+        const scale = 0.35 + 0.65 * s;
+        return `opacity: ${o}; transform: translate3d(${x}%, ${y}%, 0) scale(${scale}, ${scale});`;
+      }
+    };
+  }
+
+  function cornerNotchOut(node: Element): TransitionConfig {
+    if (mode !== 'none') {
+      return { duration: 0 };
+    }
+    return {
+      duration: dockMotionDuration(210, node),
+      css: (t) => {
+        const e = easeInOutNotch(t);
+        const x = (1 - e) * 45;
+        const y = (1 - e) * -45;
+        const scale = 0.35 + 0.65 * e;
+        return `opacity: ${e}; transform: translate3d(${x}%, ${y}%, 0) scale(${scale}, ${scale});`;
+      }
+    };
+  }
+
   interface HoveredDockItem {
     kind: 'plus' | 'essential' | 'tab';
     id: string;
@@ -195,6 +225,8 @@
   const mode = $derived(snapshot?.overlayMode ?? 'none');
   const scrollPhase = $derived(snapshot?.topBarScrollPhase ?? 'expanded');
   const theme = $derived(snapshot?.settings.theme);
+  const stagePad = $derived(snapshot?.isFullscreen ? 0 : (theme?.padding ?? 6));
+  const stageRadius = $derived(stagePad > 0 ? (theme?.borderRadius ?? 15) : 0);
   const uiDensity = $derived(theme?.uiDensity ?? 'compact');
   const sidebarPosition = $derived(theme?.sidebarPosition ?? 'left');
   const dockNewTabPosition = $derived(theme?.dockNewTabPosition ?? 'top');
@@ -328,7 +360,10 @@
     return [
       accentCss,
       `--glass-alpha: ${theme?.glassOpacity ?? 0.78}`,
-      `--ease-spring: ${motionPreset.easing}`
+      `--ease-spring: ${motionPreset.easing}`,
+      `--stage-pad: ${stagePad}px`,
+      `--stage-radius: ${stageRadius}px`,
+      `--notch-fill: ${effectiveDark ? '#141418' : '#f5f5f9'}`
     ].join('; ');
   });
 
@@ -836,6 +871,14 @@
     return Boolean((target as HTMLElement | null)?.closest('button, a, input, [data-no-drag]'));
   }
 
+  function endWindowDrag(): void {
+    isWindowDragging = false;
+    if (windowDragTimer) {
+      clearTimeout(windowDragTimer);
+      windowDragTimer = null;
+    }
+  }
+
   function handleNotchSurfaceDrag(e: PointerEvent): void {
     if (e.button !== 0 || isNotchInteractiveTarget(e.target)) return;
     e.preventDefault();
@@ -845,7 +888,7 @@
     windowDragTimer = setTimeout(() => {
       windowDragTimer = null;
       isWindowDragging = false;
-    }, 600);
+    }, 1500);
     void window.aphrodite.startWindowDrag();
   }
 
@@ -1003,6 +1046,7 @@
         clearNotchLeaveTimer();
         void window.aphrodite.closeOverlay();
       }
+      endWindowDrag();
     };
     const onDocMouseLeave = () => {
       if (
@@ -1017,6 +1061,8 @@
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('focus', onWindowFocus);
     window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('pointerup', endWindowDrag);
+    window.addEventListener('pointercancel', endWindowDrag);
     document.documentElement.addEventListener('mouseleave', onDocMouseLeave);
 
     const unlisten = window.aphrodite.onSnapshot(async (next) => {
@@ -1062,6 +1108,8 @@
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('blur', onWindowBlur);
+      window.removeEventListener('pointerup', endWindowDrag);
+      window.removeEventListener('pointercancel', endWindowDrag);
       document.documentElement.removeEventListener('mouseleave', onDocMouseLeave);
       unlisten();
     };
@@ -1304,21 +1352,31 @@
 
   <!-- Caelestia-Style Concave-Fillet Top Notch -->
   {#if mode === 'floating-topbar'}
-    <div class="caelestia-notch-wrap" role="presentation">
+    <div
+      class="caelestia-notch-wrap"
+      role="presentation"
+      onpointerenter={handleNotchPointerEnter}
+      onpointerleave={handleNotchPointerLeave}
+    >
       <div
-        class="caelestia-notch"
-        class:light={!effectiveDark}
-        in:notchIn
-        out:notchOut
-        role="toolbar"
-        tabindex="-1"
-        aria-label={lang === 'en' ? 'Floating Address Bar' : '플로팅 주소 막대'}
-        onkeydown={handleDialogKeydown}
-        onpointerenter={handleNotchPointerEnter}
-        onpointerleave={handleNotchPointerLeave}
+        class="caelestia-notch-bridge"
+        role="presentation"
         onpointerdown={handleNotchSurfaceDrag}
         ondblclick={handleNotchSurfaceDblClick}
-      >
+      ></div>
+      <div class="caelestia-notch-stage" role="presentation">
+        <div
+          class="caelestia-notch"
+          class:light={!effectiveDark}
+          in:notchIn
+          out:notchOut
+          role="toolbar"
+          tabindex="-1"
+          aria-label={lang === 'en' ? 'Floating Address Bar' : '플로팅 주소 막대'}
+          onkeydown={handleDialogKeydown}
+          onpointerdown={handleNotchSurfaceDrag}
+          ondblclick={handleNotchSurfaceDblClick}
+        >
         <svg class="notch-fillet left" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M 0 0 L 16 0 L 16 16 A 16 16 0 0 0 0 0 Z" />
         </svg>
@@ -1419,29 +1477,36 @@
         <svg class="notch-fillet right" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M 0 0 L 16 0 A 16 16 0 0 0 0 16 Z" />
         </svg>
+        </div>
       </div>
     </div>
   {/if}
 
   <!-- Independent Caelestia-Style Window Controls Capsule -->
   {#if mode === 'floating-window-controls'}
-    <div class="caelestia-caption-wrap" role="presentation">
-      <div
-        class="caelestia-caption-notch"
-        class:light={!effectiveDark}
-        data-floating-window-controls
-        in:notchIn
-        out:notchOut
-        role="toolbar"
-        tabindex="-1"
-        aria-label={lang === 'en' ? 'Window Controls' : '창 제어'}
-        onkeydown={handleDialogKeydown}
-        onpointerenter={handleNotchPointerEnter}
-        onpointerleave={handleNotchPointerLeave}
-      >
-        <svg class="caption-fillet left" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-          <path d="M 0 0 L 14 0 L 14 14 A 14 14 0 0 0 0 0 Z" />
-        </svg>
+    <div
+      class="caelestia-caption-hover-pad"
+      role="presentation"
+      onpointerenter={handleNotchPointerEnter}
+      onpointerleave={handleNotchPointerLeave}
+    >
+      <div class="caelestia-caption-bridge-top" role="presentation"></div>
+      <div class="caelestia-caption-bridge-right" role="presentation"></div>
+      <div class="caelestia-caption-stage" role="presentation">
+        <div
+          class="caelestia-caption-notch"
+          class:light={!effectiveDark}
+          data-floating-window-controls
+          in:cornerNotchIn
+          out:cornerNotchOut
+          role="toolbar"
+          tabindex="-1"
+          aria-label={lang === 'en' ? 'Window Controls' : '창 제어'}
+          onkeydown={handleDialogKeydown}
+        >
+          <svg class="caption-fillet top-left" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M 0 0 L 16 0 L 16 16 A 16 16 0 0 0 0 0 Z" />
+          </svg>
 
         <button
           type="button"
@@ -1487,9 +1552,10 @@
           </svg>
         </button>
 
-        <svg class="caption-fillet right" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-          <path d="M 0 0 L 14 0 A 14 14 0 0 0 0 14 Z" />
+        <svg class="caption-fillet bottom-right" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M 0 0 L 16 0 L 16 16 A 16 16 0 0 0 0 0 Z" />
         </svg>
+        </div>
       </div>
     </div>
   {/if}
@@ -2592,13 +2658,13 @@
     position: fixed;
     top: 0;
     right: 0;
-    width: 156px;
-    height: 8px;
+    width: 164px;
+    height: calc(var(--stage-pad, 6px) + 6px);
     pointer-events: auto;
   }
 
   .top-caption-trigger.expanded {
-    height: 14px;
+    height: 18px;
   }
 
   :global(.island-icon) {
@@ -2615,6 +2681,28 @@
     top: 0;
     left: 0;
     right: 0;
+    height: 92px;
+    pointer-events: none;
+  }
+
+  .caelestia-notch-bridge {
+    position: fixed;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(calc(100vw - 48px), 680px);
+    height: var(--stage-pad, 6px);
+    pointer-events: auto;
+    cursor: grab;
+  }
+
+  .caelestia-notch-stage {
+    position: fixed;
+    top: var(--stage-pad, 6px);
+    left: var(--stage-pad, 6px);
+    right: var(--stage-pad, 6px);
+    height: 84px;
+    overflow: hidden;
     display: flex;
     justify-content: center;
     align-items: flex-start;
@@ -2623,7 +2711,7 @@
 
   .caelestia-notch {
     position: relative;
-    width: min(calc(100vw - 48px), 600px);
+    width: min(calc(100vw - 48px), 680px);
     height: 46px;
     padding: 0 14px;
     display: grid;
@@ -2631,62 +2719,92 @@
     align-items: center;
     gap: 12px;
     border-radius: 0 0 20px 20px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
-    background: rgba(16, 16, 20, 0.94);
+    border-bottom: none;
+    background: var(--notch-fill);
     backdrop-filter: var(--sheet-blur);
     box-shadow: 0 16px 38px rgba(0, 0, 0, 0.48);
+    cursor: grab;
     pointer-events: auto;
     will-change: transform, opacity;
   }
 
-  .caelestia-caption-wrap {
+  .caelestia-caption-hover-pad {
     position: fixed;
     top: 0;
-    right: 16px;
+    right: 0;
+    width: 168px;
+    height: 56px;
+    pointer-events: none;
+  }
+
+  .caelestia-caption-bridge-top {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 168px;
+    height: var(--stage-pad, 6px);
+    pointer-events: auto;
+  }
+
+  .caelestia-caption-bridge-right {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: var(--stage-pad, 6px);
+    height: 56px;
+    pointer-events: auto;
+  }
+
+  .caelestia-caption-stage {
+    position: fixed;
+    top: var(--stage-pad, 6px);
+    right: var(--stage-pad, 6px);
+    width: 220px;
+    height: 84px;
+    border-top-right-radius: var(--stage-radius, 15px);
+    overflow: hidden;
     pointer-events: none;
   }
 
   .caelestia-caption-notch {
-    position: relative;
-    height: 36px;
-    padding: 0 8px;
+    position: absolute;
+    top: 0;
+    right: 0;
+    height: 40px;
+    padding: 0 8px 2px 10px;
     display: flex;
     align-items: center;
     gap: 2px;
-    border-radius: 0 0 15px 15px;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
-    background: rgba(16, 16, 20, 0.94);
-    backdrop-filter: var(--sheet-blur);
-    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.48);
+    border-radius: 0 var(--stage-radius, 15px) 0 22px;
+    background: var(--notch-fill);
+    border: none;
+    box-shadow: -6px 10px 24px rgba(0, 0, 0, 0.38);
     pointer-events: auto;
+    transform-origin: 100% 0%;
     will-change: transform, opacity;
   }
 
   .caelestia-caption-notch.light {
-    background: rgba(248, 248, 252, 0.95);
-    border-bottom-color: rgba(0, 0, 0, 0.09);
-    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.14);
+    background: #f5f5f9;
+    box-shadow: -6px 10px 24px rgba(0, 0, 0, 0.14);
   }
 
   .caption-fillet {
     position: absolute;
-    top: 0;
-    width: 14px;
-    height: 14px;
-    fill: rgba(16, 16, 20, 0.94);
+    width: 16px;
+    height: 16px;
+    fill: var(--notch-fill);
     pointer-events: none;
   }
 
-  .caelestia-caption-notch.light .caption-fillet {
-    fill: rgba(248, 248, 252, 0.95);
+  .caption-fillet.top-left {
+    top: 0;
+    left: -16px;
   }
 
-  .caption-fillet.left {
-    left: -14px;
-  }
-
-  .caption-fillet.right {
-    right: -14px;
+  .caption-fillet.bottom-right {
+    right: 0;
+    bottom: -16px;
   }
 
   .notch-caption-btn {
@@ -2721,8 +2839,7 @@
   }
 
   .caelestia-notch.light {
-    background: rgba(248, 248, 252, 0.95);
-    border-bottom-color: rgba(0, 0, 0, 0.09);
+    background: var(--notch-fill);
     box-shadow: 0 14px 34px rgba(0, 0, 0, 0.14);
   }
 
@@ -2731,12 +2848,8 @@
     top: 0;
     width: 16px;
     height: 16px;
-    fill: rgba(16, 16, 20, 0.94);
+    fill: var(--notch-fill);
     pointer-events: none;
-  }
-
-  .caelestia-notch.light .notch-fillet {
-    fill: rgba(248, 248, 252, 0.95);
   }
 
   .notch-fillet.left {
@@ -2833,7 +2946,7 @@
   }
 
   .notch-url-pill {
-    width: min(100%, 228px);
+    width: min(100%, 336px);
     min-width: 0;
     height: 28px;
     padding: 0 11px;

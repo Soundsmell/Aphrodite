@@ -2,6 +2,20 @@
 
 All notable changes to Aphrodite are documented in this file.
 
+## [0.1.3] - 2027-01-02
+
+Aphrodite 0.1.3 introduces border-fused top-right corner window controls and OS cursor-tracking window dragging from the center floating notch, alongside layout fixes for the outer acrylic frame border and URL pill width.
+
+### New Features
+
+- Border-fused top-right corner window controls (`Minimize`, `Maximize`, `Close`) aligned flush to the inner stage corner with dual concave fillets and a diagonal top-right to bottom-left unfold animation.
+- Reliable OS cursor-tracking window drag from the empty grip space inside the center floating notch (including tear-off from maximized state and top-edge snap-to-maximize).
+
+### Fixes
+
+- Fixed the center floating notch and top-right window controls overlapping the outer 6px translucent acrylic frame border or leaving a scrollbar gap.
+- Restored the center floating notch URL pill to its full 336px width while preserving comfortable left and right drag whitespace.
+
 ## [0.1.2] - 2027-01-02
 
 Aphrodite 0.1.2 refines the floating chrome with independent top-right hover window controls, native notch dragging, and an auto-hiding floating dock, alongside fixes for YouTube feed ad-slot gaps and dock button hover states.
